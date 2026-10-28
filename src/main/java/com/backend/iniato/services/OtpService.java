@@ -40,7 +40,7 @@ public class OtpService {
     private String fast2SmsApiKey;
 
     /** When true, OTP is only logged — no SMS is sent. Safe for local dev. */
-    @Value("${otp.dev-mode:false}")
+    @Value("${otp.dev-mode:true}")
     private boolean devMode;
 
     private final RedisTemplate<String, Object> redisTemplate;
