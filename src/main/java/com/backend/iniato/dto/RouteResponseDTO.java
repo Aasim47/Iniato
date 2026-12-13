@@ -1,5 +1,6 @@
 package com.backend.iniato.dto;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Builder;
 import lombok.Data;
 import java.time.LocalDateTime;
@@ -11,6 +12,7 @@ public class RouteResponseDTO {
     private Long rideId;
     private String driverPhone;
     private String status;
+    private String rideStatus;
     private Double originLat;
     private Double originLng;
     private Double destinationLat;
@@ -21,6 +23,15 @@ public class RouteResponseDTO {
     private String vehicleType;
     private Integer totalSeats;
     private Integer availableSeats;
+
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
+    private LocalDateTime startTime;
+
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
+    private LocalDateTime createdAt;
+
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime completedAt;
+
     private Double earnings;
 }

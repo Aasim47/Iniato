@@ -1,9 +1,15 @@
 package com.backend.iniato.services;
 
+import com.backend.iniato.dto.DynamicPoolFareResult;
 import com.backend.iniato.dto.FareEstimateRequestDTO;
 import com.backend.iniato.dto.FareEstimateResponseDTO;
+import com.backend.iniato.entity.RidePassenger;
 import com.backend.iniato.enums.VehicleType;
 import org.springframework.stereotype.Service;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Fare engine for Sambalpur, Odisha.
@@ -84,6 +90,84 @@ public class FareCalculationService {
 
         return new FareEstimateResponseDTO(
                 round2(roadKm), round2(totalFare), round2(perPassengerFare), convenienceFee);
+    }
+
+    /**
+     * Dynamically divides fares across pooled passengers based on distance travelled.
+     * Passengers who join later or travel shorter distances pay proportionally less of the total sum.
+     */
+    public DynamicPoolFareResult calculateDynamicPoolFares(VehicleType vehicle, List<RidePassenger> passengers) {
+        if (passengers == null || passengers.isEmpty()) {
+            return new DynamicPoolFareResult(0.0, Map.of(), Map.of());
+        }
+
+        VehicleType v = vehicle != null ? vehicle : VehicleType.AUTO;
+        Map<Long, Double> distances = new LinkedHashMap<>();
+        Map<Long, Double> soloFares = new LinkedHashMap<>();
+        double totalDistance = 0.0;
+        double sumSoloFares = 0.0;
+
+        for (RidePassenger rp : passengers) {
+            if (rp.getPassenger() == null || rp.getPassenger().getId() == null) continue;
+            Long pId = rp.getPassenger().getId();
+            double distKm = 0.0;
+            if (rp.getPickupLocation() != null && rp.getDestinationLocation() != null) {
+                double straightLine = calculateDistance(
+                        rp.getPickupLocation().getY(), rp.getPickupLocation().getX(),
+                        rp.getDestinationLocation().getY(), rp.getDestinationLocation().getX());
+                distKm = round2(straightLine * VehicleType.ROAD_FACTOR);
+            }
+            double billable = Math.max(0.0, distKm - VehicleType.BASE_DISTANCE_KM);
+            double solo = v.getBaseFare() + (billable * v.getPerKm());
+            solo = Math.max(v.getMinimumFare(), solo);
+
+            distances.put(pId, distKm);
+            soloFares.put(pId, solo);
+            totalDistance += distKm;
+            sumSoloFares += solo;
+        }
+
+        int count = distances.size();
+        if (count == 0) {
+            return new DynamicPoolFareResult(0.0, Map.of(), Map.of());
+        }
+
+        // Apply pooling discount when 2 or more passengers share
+        double discount = (v.isPoolable() && count > 1) ? VehicleType.POOL_DISCOUNT : 0.0;
+        double totalPoolFare = round2(sumSoloFares * (1.0 - discount));
+
+        Map<Long, Double> fares = new LinkedHashMap<>();
+        if (totalDistance <= 0.0) {
+            double even = round2(totalPoolFare / count);
+            for (Long pId : distances.keySet()) {
+                fares.put(pId, even);
+            }
+        } else {
+            double allocated = 0.0;
+            Long largestId = null;
+            double maxDist = -1.0;
+
+            for (Map.Entry<Long, Double> entry : distances.entrySet()) {
+                Long pId = entry.getKey();
+                double d = entry.getValue();
+                double share = round2(totalPoolFare * (d / totalDistance));
+                fares.put(pId, share);
+                allocated += share;
+
+                if (d > maxDist) {
+                    maxDist = d;
+                    largestId = pId;
+                }
+            }
+
+            // Adjust rounding difference to the largest share so sum(shares) == totalPoolFare
+            double diff = round2(totalPoolFare - allocated);
+            if (Math.abs(diff) >= 0.01 && largestId != null) {
+                fares.put(largestId, round2(fares.get(largestId) + diff));
+            }
+        }
+
+        return new DynamicPoolFareResult(totalPoolFare, fares, distances);
     }
 
     /** Great-circle distance in km between two WGS-84 points. */

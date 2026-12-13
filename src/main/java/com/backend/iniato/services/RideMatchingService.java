@@ -7,6 +7,7 @@ import com.backend.iniato.dto.RideSummaryDTO;
 import com.backend.iniato.entity.*;
 import com.backend.iniato.enums.RidePassengerStatus;
 import com.backend.iniato.enums.RideStatus;
+import com.backend.iniato.repo.DriverLocationGeoRepository;
 import com.backend.iniato.repo.DriverLocationRepository;
 import com.backend.iniato.repo.RideRepository;
 import com.backend.iniato.repo.RideRequestRepository;
@@ -46,15 +47,18 @@ public class RideMatchingService {
 
     private final RideRequestRepository rideRequestRepository;
     private final DriverLocationRepository driverLocationRepository;
+    private final DriverLocationGeoRepository driverLocationGeoRepository;
     private final RideRepository rideRepository;
     private final GeometryFactory geometryFactory = new GeometryFactory(new PrecisionModel(), SRID);
 
     @Autowired
     public RideMatchingService(RideRequestRepository rideRequestRepository,
                                DriverLocationRepository driverLocationRepository,
+                               DriverLocationGeoRepository driverLocationGeoRepository,
                                RideRepository rideRepository) {
         this.rideRequestRepository = rideRequestRepository;
         this.driverLocationRepository = driverLocationRepository;
+        this.driverLocationGeoRepository = driverLocationGeoRepository;
         this.rideRepository = rideRepository;
     }
 
@@ -264,6 +268,21 @@ public class RideMatchingService {
                 rOriginLat, rOriginLng,
                 rDestLat, rDestLng);
 
+        // If the ride has already started, ensure the driver has not already passed the pickup point
+        if (ride.getStatus() == RideStatus.STARTED) {
+            double[] driverCoords = getDriverCurrentCoordinates(ride);
+            if (driverCoords != null) {
+                double tDriver = projectionParameter(
+                        driverCoords[0], driverCoords[1],
+                        rOriginLat, rOriginLng,
+                        rDestLat, rDestLng);
+                // Allow ~100m margin (0.01 in parameter space) before considering it passed
+                if (t < tDriver - 0.01) {
+                    return false;
+                }
+            }
+        }
+
         // Allow a small overshoot (-0.1) so that pickups slightly behind the origin
         // (e.g. at a stop just before departure) are still included.
         // t > 1.0 would mean the pickup is beyond the route destination — exclude.
@@ -327,6 +346,24 @@ public class RideMatchingService {
         // Cross product |AB × AP| / |AB| gives perpendicular distance
         double cross = Math.abs(abx * (ay - py) - aby * (ax - px));
         return cross / Math.sqrt(segLenSq);
+    }
+
+    /**
+     * Looks up the driver's latest coordinates [lat, lng], checking Redis Geo first then PostgreSQL fallback.
+     */
+    private double[] getDriverCurrentCoordinates(Ride ride) {
+        if (ride == null || ride.getDriver() == null) return null;
+        Long driverId = ride.getDriver().getId();
+        if (driverLocationGeoRepository != null) {
+            org.springframework.data.geo.Point pt = driverLocationGeoRepository.getDriverPosition(driverId);
+            if (pt != null) {
+                return new double[]{pt.getY(), pt.getX()}; // [lat, lng]
+            }
+        }
+        return driverLocationRepository.findByDriverId(driverId)
+                .filter(dl -> dl.getCurrentLocation() != null)
+                .map(dl -> new double[]{dl.getCurrentLocation().getY(), dl.getCurrentLocation().getX()})
+                .orElse(null);
     }
 
     /**

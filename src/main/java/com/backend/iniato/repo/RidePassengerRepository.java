@@ -19,6 +19,8 @@ public interface RidePassengerRepository extends JpaRepository<RidePassenger, Lo
 
     List<RidePassenger> findByRideAndStatus(Ride ride, RidePassengerStatus status);
 
+    List<RidePassenger> findByRideAndStatusIn(Ride ride, List<RidePassengerStatus> statuses);
+
     List<RidePassenger> findByPassengerAndStatus(User passenger, RidePassengerStatus status);
 
     boolean existsByRideAndPassenger(Ride ride, User passenger);

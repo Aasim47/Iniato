@@ -4,6 +4,7 @@ import com.backend.iniato.dto.*;
 import com.backend.iniato.entity.*;
 import com.backend.iniato.enums.RidePassengerStatus;
 import com.backend.iniato.enums.RideStatus;
+import com.backend.iniato.enums.VehicleType;
 import com.backend.iniato.repo.*;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.GeometryFactory;
@@ -31,6 +32,8 @@ public class RideService {
     private final RidePassengerRepository ridePassengerRepository;
     private final PassengerProfileRepository passengerProfileRepository;
     private final DriverProfileRepository driverProfileRepository;
+    private final DriverLocationGeoRepository driverLocationGeoRepository;
+    private final DriverLocationRepository driverLocationRepository;
     private final NotificationService notificationService;
     private final FareCalculationService fareCalculationService;
     private final RideSettlementService rideSettlementService;
@@ -53,6 +56,8 @@ public class RideService {
                        RidePassengerRepository ridePassengerRepository,
                        PassengerProfileRepository passengerProfileRepository,
                        DriverProfileRepository driverProfileRepository,
+                       DriverLocationGeoRepository driverLocationGeoRepository,
+                       DriverLocationRepository driverLocationRepository,
                        NotificationService notificationService,
                        FareCalculationService fareCalculationService,
                        RideSettlementService rideSettlementService,
@@ -68,6 +73,8 @@ public class RideService {
         this.ridePassengerRepository = ridePassengerRepository;
         this.passengerProfileRepository = passengerProfileRepository;
         this.driverProfileRepository = driverProfileRepository;
+        this.driverLocationGeoRepository = driverLocationGeoRepository;
+        this.driverLocationRepository = driverLocationRepository;
         this.notificationService = notificationService;
         this.fareCalculationService = fareCalculationService;
     }
@@ -154,6 +161,22 @@ public class RideService {
                     throw new IllegalArgumentException(
                             "Your pickup location is too far from this ride's route corridor.");
                 }
+                if (ride.getStatus() == RideStatus.STARTED) {
+                    double[] driverCoords = getDriverCurrentCoordinates(ride);
+                    if (driverCoords != null) {
+                        double tDriver = projectionParameter(
+                                driverCoords[0], driverCoords[1],
+                                route.getOriginLat(), route.getOriginLng(),
+                                route.getDestinationLat(), route.getDestinationLng());
+                        double tPickup = projectionParameter(
+                                requestDTO.getPickupLat(), requestDTO.getPickupLng(),
+                                route.getOriginLat(), route.getOriginLng(),
+                                route.getDestinationLat(), route.getDestinationLng());
+                        if (tPickup < tDriver - 0.01) {
+                            throw new IllegalStateException("The driver has already passed your pickup location.");
+                        }
+                    }
+                }
             }
         }
         // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -171,9 +194,7 @@ public class RideService {
                 .destinationLocation(destination)
                 .pickupLocationName(requestDTO.getPickupLocation())
                 .destinationName(requestDTO.getDestination())
-                .pickupTime(requestDTO.getPickupTime() != null
-                        ? LocalDateTime.parse(requestDTO.getPickupTime())
-                        : LocalDateTime.now())
+                .pickupTime(parsePickupTime(requestDTO.getPickupTime()))
                 .status("REQUESTED")
                 .matchedRide(ride)
                 .build();
@@ -275,21 +296,47 @@ public class RideService {
     // -----------------------------------------------------------------------
 
     /**
+     * Safely parse incoming pickupTime ISO strings (handles UTC "Z", offset "+05:30", or naive ISO).
+     */
+    private LocalDateTime parsePickupTime(String timeStr) {
+        if (timeStr == null || timeStr.isBlank()) {
+            return LocalDateTime.now();
+        }
+        try {
+            if (timeStr.endsWith("Z") || timeStr.contains("+")) {
+                return java.time.OffsetDateTime.parse(timeStr)
+                        .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
+                        .toLocalDateTime();
+            }
+            return LocalDateTime.parse(timeStr);
+        } catch (Exception e) {
+            try {
+                return java.time.Instant.parse(timeStr)
+                        .atZone(java.time.ZoneId.of("Asia/Kolkata"))
+                        .toLocalDateTime();
+            } catch (Exception ignored) {
+                return LocalDateTime.now();
+            }
+        }
+    }
+
+    /**
      * Returns ALL rides the current passenger has ever been part of (full history).
      * Includes PENDING, CONFIRMED, DROPPED, COMPLETED, LEFT, REJECTED statuses.
      */
     @Transactional(readOnly = true)
     public List<RideResponseDTO> getPassengerSharedRides() {
         User passenger = getCurrentUser();
-        return ridePassengerRepository
-                .findByPassenger(passenger)
-                .stream()
-                .map(rp -> toResponse(rp.getRide()))
-                // deduplicate by rideId (passenger can have multiple rows for same ride)
+        List<RidePassenger> passengerRows = ridePassengerRepository.findByPassenger(passenger);
+        return passengerRows.stream()
+                .filter(rp -> rp.getRide() != null)
+                .map(rp -> toResponseForPassenger(rp.getRide(), rp))
+                .filter(r -> r.getRideId() != null)
+                // deduplicate by rideId (keep the latest row for this ride)
                 .collect(java.util.stream.Collectors.toMap(
                         RideResponseDTO::getRideId,
                         r -> r,
-                        (a, b) -> a,
+                        (a, b) -> b,
                         java.util.LinkedHashMap::new))
                 .values()
                 .stream()
@@ -465,11 +512,14 @@ public class RideService {
             notificationService.broadcastRideStarted(rideId);
         }
 
+        // Recalculate dynamic pooled fares for all onboard passengers and broadcast FARE_UPDATED
+        recalculateAndBroadcastPoolFares(ride);
+
         return toResponse(ride);
     }
 
     /**
-     * Driver starts the ride.
+     * Driver starts the ride. Drivers may start the route immediately without waiting for riders.
      */
     @Transactional
     public RideResponseDTO startSharedRide(Long rideId) {
@@ -483,10 +533,6 @@ public class RideService {
 
         // Starting a ride is taking on new work — blocked while dues are unpaid.
         driverDuesService.assertCanDrive(driver);
-
-        if (ridePassengerRepository.findByRideAndStatus(ride, RidePassengerStatus.CONFIRMED).isEmpty()) {
-            throw new IllegalStateException("No confirmed passengers on board yet");
-        }
 
         ride.setStartTime(LocalDateTime.now());
         ride.setStatus(RideStatus.STARTED);
@@ -523,50 +569,46 @@ public class RideService {
 
         List<RidePassenger> confirmed = ridePassengerRepository
                 .findByRideAndStatus(ride, RidePassengerStatus.CONFIRMED);
-
-        List<RideCompletedEvent> events = new ArrayList<>();
         for (RidePassenger rp : confirmed) {
             rp.setStatus(RidePassengerStatus.COMPLETED);
-            double fare = 0.0, distKm = 0.0;
-            if (rp.getPickupLocation() != null && rp.getDestinationLocation() != null) {
-                FareEstimateRequestDTO fareReq = new FareEstimateRequestDTO();
-                fareReq.setPickupLat(rp.getPickupLocation().getY());
-                fareReq.setPickupLng(rp.getPickupLocation().getX());
-                fareReq.setDestLat(rp.getDestinationLocation().getY());
-                fareReq.setDestLng(rp.getDestinationLocation().getX());
-                fareReq.setPassengers(1);
-                fareReq.setVehicleType(routeVehicleType(ride));
-                FareEstimateResponseDTO result = fareCalculationService.calculateSharedFare(fareReq);
-                fare = result.getPerPassengerFare();
-                distKm = result.getDistanceKm();
-            }
-            rp.setFareShare(fare);
-            RideCompletedEvent event = new RideCompletedEvent();
-            event.rideId = String.valueOf(rideId);
-            event.passengerPhone = rp.getPassenger().getPhoneNumber();
-            event.passengerEmail = rp.getPassenger().getEmail() != null
-                    ? rp.getPassenger().getEmail() : rp.getPassenger().getPhoneNumber();
-            event.fareAmount = fare;
-            event.distanceKm = distKm;
-            events.add(event);
         }
         ridePassengerRepository.saveAll(confirmed);
 
-        // â”€â”€ Settle the platform's cut â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        // Everyone who travelled pays: those still aboard plus anyone dropped
-        // mid-route. Settlement re-splits the same total by distance and bills
-        // the driver once; it is a no-op if this ride was already settled
-        // through RouteService.completeRoute.
         List<RidePassenger> dropped = ridePassengerRepository
                 .findByRideAndStatus(ride, RidePassengerStatus.DROPPED);
         List<RidePassenger> travelled = new ArrayList<>(confirmed);
         travelled.addAll(dropped);
 
+        VehicleType vehicle = VehicleType.AUTO;
+        if (ride.getRoute() != null && ride.getRoute().getVehicleType() != null) {
+            vehicle = ride.getRoute().getVehicleType();
+        }
+        DynamicPoolFareResult dynamicFares = fareCalculationService.calculateDynamicPoolFares(vehicle, travelled);
+
+        for (RidePassenger rp : travelled) {
+            if (rp.getPassenger() != null) {
+                Double share = dynamicFares.getPassengerFares().get(rp.getPassenger().getId());
+                if (share != null) rp.setFareShare(share);
+            }
+        }
+        ridePassengerRepository.saveAll(travelled);
+
         rideSettlementService.settlePooledRide(ride, travelled);
 
-        // Re-read the settled shares so riders are told what they actually owe,
-        // not the pre-split estimate computed above.
-        applySettledFares(events, travelled);
+        List<RideCompletedEvent> events = new ArrayList<>();
+        for (RidePassenger rp : confirmed) {
+            RideCompletedEvent event = new RideCompletedEvent();
+            event.rideId = String.valueOf(rideId);
+            event.passengerPhone = rp.getPassenger().getPhoneNumber();
+            event.passengerEmail = rp.getPassenger().getEmail() != null
+                    ? rp.getPassenger().getEmail() : rp.getPassenger().getPhoneNumber();
+            event.fareAmount = rp.getFareShare() != null ? rp.getFareShare() : 0.0;
+            event.distanceKm = dynamicFares.getPassengerDistances().getOrDefault(rp.getPassenger().getId(), 0.0);
+            if (rp.getConvenienceFee() != null) {
+                event.convenienceFee = rp.getConvenienceFee().doubleValue();
+            }
+            events.add(event);
+        }
 
         // â”€â”€ Update route total earnings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if (ride.getRoute() != null) {
@@ -583,31 +625,6 @@ public class RideService {
 
         notificationService.broadcastRideCompleted(rideId, events);
         return toResponse(ride);
-    }
-
-    /**
-     * Overwrite the fares on outgoing completion events with the settled
-     * amounts, and attach the convenience fee so riders see the breakdown.
-     * <p>
-     * The pre-settlement loop prices each rider as a solo trip; settlement
-     * re-splits the ride total by distance. Without this the rider would be
-     * shown a number that differs from what they were charged.
-     */
-    private void applySettledFares(List<RideCompletedEvent> events,
-                                   List<RidePassenger> travelled) {
-        for (RideCompletedEvent event : events) {
-            travelled.stream()
-                    .filter(rp -> rp.getPassenger() != null
-                            && rp.getPassenger().getPhoneNumber() != null
-                            && rp.getPassenger().getPhoneNumber().equals(event.passengerPhone))
-                    .findFirst()
-                    .ifPresent(rp -> {
-                        if (rp.getFareShare() != null) event.fareAmount = rp.getFareShare();
-                        if (rp.getConvenienceFee() != null) {
-                            event.convenienceFee = rp.getConvenienceFee().doubleValue();
-                        }
-                    });
-        }
     }
 
     /**
@@ -632,22 +649,20 @@ public class RideService {
             throw new IllegalStateException("Passenger is not currently on board");
         }
 
-        double fare = 0.0, distanceKm = 0.0;
-        if (ridePassenger.getPickupLocation() != null && ridePassenger.getDestinationLocation() != null) {
-            FareEstimateRequestDTO fareReq = new FareEstimateRequestDTO();
-            fareReq.setPickupLat(ridePassenger.getPickupLocation().getY());
-            fareReq.setPickupLng(ridePassenger.getPickupLocation().getX());
-            fareReq.setDestLat(ridePassenger.getDestinationLocation().getY());
-            fareReq.setDestLng(ridePassenger.getDestinationLocation().getX());
-            fareReq.setPassengers(1);
-            fareReq.setVehicleType(routeVehicleType(ride));
-            FareEstimateResponseDTO fareResult = fareCalculationService.calculateSharedFare(fareReq);
-            fare = fareResult.getPerPassengerFare();
-            distanceKm = fareResult.getDistanceKm();
-        }
         ridePassenger.setStatus(RidePassengerStatus.DROPPED);
-        ridePassenger.setFareShare(fare);
         ridePassengerRepository.save(ridePassenger);
+
+        // Recalculate dynamic pooled fares for all travelled / active passengers
+        recalculateAndBroadcastPoolFares(ride);
+
+        Double fare = ridePassenger.getFareShare() != null ? ridePassenger.getFareShare() : 0.0;
+        double distanceKm = 0.0;
+        if (ridePassenger.getPickupLocation() != null && ridePassenger.getDestinationLocation() != null) {
+            double straightLine = calculateDistance(
+                    ridePassenger.getPickupLocation().getY(), ridePassenger.getPickupLocation().getX(),
+                    ridePassenger.getDestinationLocation().getY(), ridePassenger.getDestinationLocation().getX());
+            distanceKm = Math.round(straightLine * VehicleType.ROAD_FACTOR * 100.0) / 100.0;
+        }
 
         if (ride.getRoute() != null) {
             releaseSeat(ride.getRoute().getId());
@@ -661,7 +676,7 @@ public class RideService {
         event.fareAmount = fare;
         event.distanceKm = distanceKm;
         notificationService.notifyPassengerDropped(rideId, event);
-     }
+    }
 
     /**
      * Return one seat to a route after a passenger is dropped off or leaves.
@@ -800,10 +815,22 @@ public class RideService {
     }
 
     private RideResponseDTO toResponse(Ride ride) {
+        User currentUser = userLookupService.currentUserOrNull();
+        RidePassenger rp = null;
+        if (currentUser != null) {
+            try {
+                rp = ridePassengerRepository.findByRideAndPassenger(ride, currentUser).orElse(null);
+            } catch (Exception ignored) {}
+        }
+        return toResponseForPassenger(ride, rp);
+    }
+
+    private RideResponseDTO toResponseForPassenger(Ride ride, RidePassenger currentRp) {
         List<String> passengerPhones = ridePassengerRepository
                 .findByRideAndStatus(ride, RidePassengerStatus.CONFIRMED)
                 .stream()
-                .map(rp -> rp.getPassenger().getPhoneNumber())
+                .map(rp -> rp.getPassenger() != null ? rp.getPassenger().getPhoneNumber() : null)
+                .filter(java.util.Objects::nonNull)
                 .collect(Collectors.toList());
 
         // Pickup / destination: prefer ride fields, fall back to route addresses
@@ -816,33 +843,38 @@ public class RideService {
             dest = ride.getRoute().getDestinationAddress();
         }
 
-        // Try to get the current passenger's status + fare + own location names (best-effort)
         String passengerStatus = null;
         Double fareShare = null;
         String passengerPickup = null;
         String passengerDest = null;
-        try {
-            // This ran a two-query user lookup PER RIDE. toResponse is called
-            // from list endpoints (getPassengerSharedRides, getAvailableSharedRides),
-            // so a rider with ten rides paid twenty queries just to re-identify
-            // themselves ten times. The shared lookup reuses the principal the
-            // JWT filter already resolved: no query at all.
-            User currentUser = userLookupService.currentUserOrNull();
-            if (currentUser != null) {
-                java.util.Optional<RidePassenger> rpOpt =
-                        ridePassengerRepository.findByRideAndPassenger(ride, currentUser);
-                if (rpOpt.isPresent()) {
-                    RidePassenger rp = rpOpt.get();
-                    passengerStatus = rp.getStatus().name();
-                    fareShare = rp.getFareShare();
-                    // Pull the human-readable location names from the originating RideRequest
-                    if (rp.getRideRequest() != null) {
-                        passengerPickup = rp.getRideRequest().getPickupLocationName();
-                        passengerDest   = rp.getRideRequest().getDestinationName();
-                    }
-                }
+        LocalDateTime riderRequestedTime = null;
+
+        if (currentRp != null) {
+            passengerStatus = currentRp.getStatus() != null ? currentRp.getStatus().name() : null;
+            fareShare = currentRp.getFareShare();
+            if (currentRp.getRideRequest() != null) {
+                passengerPickup = currentRp.getRideRequest().getPickupLocationName();
+                passengerDest   = currentRp.getRideRequest().getDestinationName();
+                riderRequestedTime = currentRp.getRideRequest().getPickupTime();
             }
-        } catch (Exception ignored) {}
+            if (riderRequestedTime == null) {
+                riderRequestedTime = currentRp.getJoinedAt();
+            }
+        }
+
+        // Rider sees their own booking/requested time if available; fall back to ride requestedTime / startTime
+        LocalDateTime effectiveTime = riderRequestedTime;
+        if (effectiveTime == null) {
+            effectiveTime = ride.getRequestedTime();
+        }
+        if (effectiveTime == null) {
+            effectiveTime = ride.getStartTime();
+        }
+        if (effectiveTime == null && ride.getRoute() != null) {
+            effectiveTime = ride.getRoute().getStartTime() != null
+                    ? ride.getRoute().getStartTime()
+                    : ride.getRoute().getCreatedAt();
+        }
 
         return RideResponseDTO.builder()
                 .rideId(ride.getId())
@@ -852,7 +884,7 @@ public class RideService {
                 .destination(dest)
                 .passengerPickup(passengerPickup)
                 .passengerDest(passengerDest)
-                .requestedTime(ride.getRequestedTime())
+                .requestedTime(effectiveTime)
                 .status(ride.getStatus())
                 .passengerStatus(passengerStatus)
                 .fareShare(fareShare)
@@ -917,6 +949,9 @@ public class RideService {
             releaseSeat(ride.getRoute().getId());
         }
 
+        // Recalculate dynamic pooled fares for remaining passengers if any
+        recalculateAndBroadcastPoolFares(ride);
+
         // Defer all broadcasts until the transaction COMMITS. Otherwise the driver
         // reacts to PASSENGER_LEFT and re-fetches the passenger list before this
         // LEFT status is committed, reading the stale PENDING/CONFIRMED row — which
@@ -953,6 +988,110 @@ public class RideService {
             // Broadcast the freed seat so other riders' match screens stay accurate.
             if (routeUpdate != null) {
                 notificationService.broadcastRouteUpdated(routeUpdate);
+            }
+        });
+    }
+
+    /**
+     * Looks up the driver's latest coordinates [lat, lng], checking Redis Geo first then PostgreSQL fallback.
+     */
+    private double[] getDriverCurrentCoordinates(Ride ride) {
+        if (ride == null || ride.getDriver() == null) return null;
+        Long driverId = ride.getDriver().getId();
+        if (driverLocationGeoRepository != null) {
+            org.springframework.data.geo.Point pt = driverLocationGeoRepository.getDriverPosition(driverId);
+            if (pt != null) {
+                return new double[]{pt.getY(), pt.getX()}; // [lat, lng]
+            }
+        }
+        return driverLocationRepository.findByDriverId(driverId)
+                .filter(dl -> dl.getCurrentLocation() != null)
+                .map(dl -> new double[]{dl.getCurrentLocation().getY(), dl.getCurrentLocation().getX()})
+                .orElse(null);
+    }
+
+    /**
+     * Returns the scalar projection parameter t of point P onto segment AB.
+     */
+    private double projectionParameter(
+            double pLat, double pLng,
+            double aLat, double aLng,
+            double bLat, double bLng) {
+
+        double cosLat = Math.cos(Math.toRadians((aLat + bLat) / 2.0));
+
+        double ax = aLng * cosLat;
+        double ay = aLat;
+        double bx = bLng * cosLat;
+        double by = bLat;
+        double px = pLng * cosLat;
+        double py = pLat;
+
+        double abx = bx - ax;
+        double aby = by - ay;
+        double apx = px - ax;
+        double apy = py - ay;
+
+        double segLenSq = abx * abx + aby * aby;
+        if (segLenSq < 1e-9) return 0.0;
+
+        return (apx * abx + apy * aby) / segLenSq;
+    }
+
+    private double calculateDistance(double lat1, double lon1, double lat2, double lon2) {
+        final double earthRadiusKm = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return earthRadiusKm * c;
+    }
+
+    /**
+     * Recalculates dynamic fares for all active (CONFIRMED and DROPPED) passengers on this ride,
+     * persists their updated fareShare, and broadcasts FARE_UPDATED to riders.
+     */
+    private void recalculateAndBroadcastPoolFares(Ride ride) {
+        if (ride == null) return;
+        List<RidePassenger> active = ridePassengerRepository.findByRideAndStatusIn(
+                ride, List.of(RidePassengerStatus.CONFIRMED, RidePassengerStatus.DROPPED));
+        if (active.isEmpty()) return;
+
+        VehicleType vehicle = VehicleType.AUTO;
+        if (ride.getRoute() != null && ride.getRoute().getVehicleType() != null) {
+            vehicle = ride.getRoute().getVehicleType();
+        }
+
+        DynamicPoolFareResult result = fareCalculationService.calculateDynamicPoolFares(vehicle, active);
+        for (RidePassenger rp : active) {
+            if (rp.getPassenger() != null) {
+                Double share = result.getPassengerFares().get(rp.getPassenger().getId());
+                if (share != null) {
+                    rp.setFareShare(share);
+                }
+            }
+        }
+        ridePassengerRepository.saveAll(active);
+
+        final Long rideId = ride.getId();
+        final int activeCount = active.size();
+        runAfterCommit(() -> {
+            for (RidePassenger rp : active) {
+                if (rp.getPassenger() == null) continue;
+                FareUpdateEvent event = FareUpdateEvent.builder()
+                        .type("FARE_UPDATED")
+                        .rideId(String.valueOf(rideId))
+                        .passengerPhone(rp.getPassenger().getPhoneNumber())
+                        .passengerEmail(rp.getPassenger().getEmail() != null
+                                ? rp.getPassenger().getEmail() : rp.getPassenger().getPhoneNumber())
+                        .fareAmount(rp.getFareShare())
+                        .distanceKm(result.getPassengerDistances().getOrDefault(rp.getPassenger().getId(), 0.0))
+                        .totalPoolFare(result.getTotalPoolFare())
+                        .activePassengers(activeCount)
+                        .build();
+                notificationService.broadcastFareUpdate(rideId, event);
             }
         });
     }

@@ -1,6 +1,7 @@
 package com.backend.iniato.dto;
 
 import com.backend.iniato.enums.RideStatus;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Builder;
 import lombok.Data;
 
@@ -21,7 +22,10 @@ public class RideResponseDTO {
     private String passengerPickup;
     /** Rider's own drop-off point name — may differ from the route destination. */
     private String passengerDest;
+
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime requestedTime;
+
     private RideStatus status;
     private String passengerStatus;  // the current passenger's own status on this ride
     private List<String> passengers;

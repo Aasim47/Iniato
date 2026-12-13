@@ -34,6 +34,10 @@ public class NotificationService {
     public void notifyPassengerDropped(Long rideId, DropPassengerEvent event) {
         messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);
     }
+    /** Broadcast dynamic fare update to passengers on a pooled ride. */
+    public void broadcastFareUpdate(Long rideId, FareUpdateEvent event) {
+        messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);
+    }
     /** Notify the driver's ride view that a passenger left the pool (not a drop-off). */
     public void notifyPassengerLeft(Long rideId, PassengerLeftEvent event) {
         messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);

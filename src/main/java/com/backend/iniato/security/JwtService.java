@@ -26,10 +26,10 @@ public class JwtService {
     @Value("${jwt.secret}")
     private String SECRET_KEY;
 
-    // Access token: 15 minutes
-    private static final long ACCESS_TOKEN_EXPIRY_MS = 1000L * 60 * 15;
-    // Refresh token: 7 days
-    private static final long REFRESH_TOKEN_EXPIRY_MS = 1000L * 60 * 60 * 24 * 7;
+    // Access token: 30 days (standard for mobile apps to prevent unexpected logouts)
+    private static final long ACCESS_TOKEN_EXPIRY_MS = 1000L * 60 * 60 * 24 * 30;
+    // Refresh token: 180 days
+    private static final long REFRESH_TOKEN_EXPIRY_MS = 1000L * 60 * 60 * 24 * 180;
 
     private final RedisTemplate<String, Object> redisTemplate;
 
@@ -56,40 +56,89 @@ public class JwtService {
         return buildToken(extraClaims, userDetails.getUsername(), ACCESS_TOKEN_EXPIRY_MS);
     }
 
-    /** Opaque refresh token stored in Redis mapping to the user's username. */
+    /**
+     * Signed JWT refresh token with optional Redis caching.
+     * Survives Redis restarts and server reconnects.
+     */
     public String generateRefreshToken(UserDetails userDetails) {
-        String refreshToken = UUID.randomUUID().toString();
-        String redisKey = "refresh:" + refreshToken;
-        redisTemplate.opsForValue().set(redisKey, userDetails.getUsername(),
-                REFRESH_TOKEN_EXPIRY_MS, TimeUnit.MILLISECONDS);
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("token_type", "refresh");
+        String subject = userDetails.getUsername() != null ? userDetails.getUsername()
+                : (userDetails instanceof User u ? u.getPhoneNumber() : "unknown");
+        String refreshToken = buildToken(claims, subject, REFRESH_TOKEN_EXPIRY_MS);
+        try {
+            String redisKey = "refresh:" + refreshToken;
+            redisTemplate.opsForValue().set(redisKey, subject,
+                    REFRESH_TOKEN_EXPIRY_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+            // Redis is an optional cache; the JWT signature is self-verifying
+        }
         return refreshToken;
     }
 
-    /** Validates a refresh token and returns the associated username, or null if invalid/expired. */
+    /**
+     * Validates a refresh token and returns the associated username, or null if invalid/expired.
+     * Checks JWT signature/expiry first, and Redis as secondary/legacy fallback.
+     */
     public String validateRefreshToken(String refreshToken) {
-        String redisKey = "refresh:" + refreshToken;
-        Object username = redisTemplate.opsForValue().get(redisKey);
-        return username != null ? username.toString() : null;
+        if (refreshToken == null || refreshToken.isBlank()) return null;
+
+        // Check Redis blacklist if Redis is available
+        try {
+            if (Boolean.TRUE.equals(redisTemplate.hasKey("blacklist:" + refreshToken))) {
+                return null;
+            }
+        } catch (Exception ignored) {}
+
+        // 1. Validate cryptographically as signed JWT refresh token
+        try {
+            Claims claims = extractAllClaims(refreshToken);
+            if (!claims.getExpiration().before(new Date())) {
+                String subject = claims.getSubject();
+                if (subject != null && !subject.isBlank()) {
+                    return subject;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // 2. Fallback to Redis lookup for legacy opaque UUID tokens
+        try {
+            String redisKey = "refresh:" + refreshToken;
+            Object username = redisTemplate.opsForValue().get(redisKey);
+            if (username != null) return username.toString();
+        } catch (Exception ignored) {}
+
+        return null;
     }
 
     /** Revoke a refresh token (logout). */
     public void revokeRefreshToken(String refreshToken) {
-        redisTemplate.delete("refresh:" + refreshToken);
+        try {
+            redisTemplate.delete("refresh:" + refreshToken);
+            redisTemplate.opsForValue().set("blacklist:" + refreshToken, "revoked",
+                    REFRESH_TOKEN_EXPIRY_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {}
     }
 
     // ─── Access Token Blacklist (Redis) ───
 
     /** Blacklist an access token until its expiry. */
     public void revokeToken(String token) {
-        long expiryMs = extractExpiration(token).getTime() - System.currentTimeMillis();
-        if (expiryMs > 0) {
-            redisTemplate.opsForValue().set("blacklist:" + token, "revoked",
-                    expiryMs, TimeUnit.MILLISECONDS);
-        }
+        try {
+            long expiryMs = extractExpiration(token).getTime() - System.currentTimeMillis();
+            if (expiryMs > 0) {
+                redisTemplate.opsForValue().set("blacklist:" + token, "revoked",
+                        expiryMs, TimeUnit.MILLISECONDS);
+            }
+        } catch (Exception ignored) {}
     }
 
     public boolean isTokenRevoked(String token) {
-        return Boolean.TRUE.equals(redisTemplate.hasKey("blacklist:" + token));
+        try {
+            return Boolean.TRUE.equals(redisTemplate.hasKey("blacklist:" + token));
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     // ─── Validation & Extraction ───

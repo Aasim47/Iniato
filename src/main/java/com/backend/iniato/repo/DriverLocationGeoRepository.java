@@ -48,6 +48,22 @@ public class DriverLocationGeoRepository {
     }
 
     /**
+     * Gets a driver's latest coordinates from Redis Geo if present.
+     * Note: Point.getX() is longitude, Point.getY() is latitude.
+     */
+    public Point getDriverPosition(Long driverId) {
+        if (driverId == null) return null;
+        try {
+            List<Point> positions = redisTemplate.opsForGeo()
+                    .position(DRIVER_GEO_KEY, String.valueOf(driverId));
+            if (positions != null && !positions.isEmpty() && positions.get(0) != null) {
+                return positions.get(0);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /**
      * Drivers within {@code radiusInMeters}, <b>with</b> their coordinates.
      *
      * <p>Redis returns the position alongside each hit, so callers no longer
