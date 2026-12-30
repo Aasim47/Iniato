@@ -93,7 +93,8 @@ public class JwtService {
         // 1. Validate cryptographically as signed JWT refresh token
         try {
             Claims claims = extractAllClaims(refreshToken);
-            if (!claims.getExpiration().before(new Date())) {
+            if ("refresh".equals(claims.get("token_type"))
+                    && !claims.getExpiration().before(new Date())) {
                 String subject = claims.getSubject();
                 if (subject != null && !subject.isBlank()) {
                     return subject;
@@ -145,6 +146,8 @@ public class JwtService {
 
     public boolean isTokenValid(String token, UserDetails userDetails) {
         if (isTokenRevoked(token)) return false;
+        Claims claims = extractAllClaims(token);
+        if ("refresh".equals(claims.get("token_type"))) return false;
         final String username = extractUsername(token);
         return username != null && username.equals(userDetails.getUsername()) && !isTokenExpired(token);
     }

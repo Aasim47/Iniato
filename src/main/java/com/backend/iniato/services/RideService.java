@@ -390,8 +390,12 @@ public class RideService {
      */
     @Transactional(readOnly = true)
     public List<PendingRequestDTO> getPendingRequests(Long rideId) {
+        User driver = getCurrentUser();
         Ride ride = rideRepository.findById(rideId)
                 .orElseThrow(() -> new RuntimeException("Ride not found"));
+        if (ride.getDriver() == null || !ride.getDriver().getId().equals(driver.getId())) {
+            throw new SecurityException("You are not the driver of this ride");
+        }
         return rideRequestRepository.findByMatchedRideAndStatus(ride, "REQUESTED")
                 .stream()
                 .map(req -> {
@@ -438,6 +442,10 @@ public class RideService {
         if (ride.getDriver() == null || !ride.getDriver().getId().equals(driver.getId())) {
             throw new SecurityException("You are not the driver of this ride");
         }
+        if (ride.getStatus() == RideStatus.COMPLETED || ride.getStatus() == RideStatus.CANCELLED) {
+            throw new IllegalStateException("Cannot accept passengers on a " + ride.getStatus() + " ride");
+        }
+        driverDuesService.assertCanDrive(driver);
 
         RideRequest request = rideRequestRepository.findById(requestId)
                 .orElseThrow(() -> new RuntimeException("Request not found"));
@@ -530,6 +538,9 @@ public class RideService {
         if (ride.getDriver() == null || !ride.getDriver().getId().equals(driver.getId())) {
             throw new SecurityException("You are not authorized to start this ride");
         }
+        if (ride.getStatus() != RideStatus.POOL_FORMING) {
+            throw new IllegalStateException("Ride cannot be started in status " + ride.getStatus());
+        }
 
         // Starting a ride is taking on new work — blocked while dues are unpaid.
         driverDuesService.assertCanDrive(driver);
@@ -562,6 +573,9 @@ public class RideService {
         if (ride.getStatus() == RideStatus.COMPLETED) {
             return toResponse(ride);
         }
+        if (ride.getStatus() == RideStatus.CANCELLED) {
+            throw new IllegalStateException("Cannot complete a cancelled ride");
+        }
 
         ride.setEndTime(LocalDateTime.now());
         ride.setStatus(RideStatus.COMPLETED);
@@ -585,13 +599,15 @@ public class RideService {
         }
         DynamicPoolFareResult dynamicFares = fareCalculationService.calculateDynamicPoolFares(vehicle, travelled);
 
-        for (RidePassenger rp : travelled) {
+        // Only update fares for passengers completing NOW — never retroactively
+        // mutate the locked fare of an already-dropped passenger.
+        for (RidePassenger rp : confirmed) {
             if (rp.getPassenger() != null) {
                 Double share = dynamicFares.getPassengerFares().get(rp.getPassenger().getId());
                 if (share != null) rp.setFareShare(share);
             }
         }
-        ridePassengerRepository.saveAll(travelled);
+        ridePassengerRepository.saveAll(confirmed);
 
         rideSettlementService.settlePooledRide(ride, travelled);
 
@@ -639,6 +655,9 @@ public class RideService {
 
         if (ride.getDriver() == null || !ride.getDriver().getId().equals(driver.getId())) {
             throw new SecurityException("You are not the driver of this ride");
+        }
+        if (ride.getStatus() != RideStatus.STARTED) {
+            throw new IllegalStateException("Cannot drop off passenger when ride is " + ride.getStatus());
         }
 
         RidePassenger ridePassenger = ridePassengerRepository.findByRide(ride).stream()
@@ -749,8 +768,12 @@ public class RideService {
      /** Rider rates the driver after a ride. */
      @Transactional
      public void rateDriver(Long rideId, int rating) {
+         User passenger = getCurrentUser();
          Ride ride = rideRepository.findById(rideId)
                 .orElseThrow(() -> new RuntimeException("Ride not found"));
+
+        ridePassengerRepository.findByRideAndPassenger(ride, passenger)
+                .orElseThrow(() -> new SecurityException("You are not a passenger on this ride"));
 
         if (ride.getStatus() != RideStatus.COMPLETED) {
             throw new IllegalStateException("Can only rate a completed ride");
@@ -779,8 +802,12 @@ public class RideService {
      */
     @Transactional(readOnly = true)
     public List<PassengerInfoDTO> getRidePassengers(Long rideId) {
+        User driver = getCurrentUser();
         Ride ride = rideRepository.findById(rideId)
                 .orElseThrow(() -> new RuntimeException("Ride not found"));
+        if (ride.getDriver() == null || !ride.getDriver().getId().equals(driver.getId())) {
+            throw new SecurityException("You are not the driver of this ride");
+        }
 
         return ridePassengerRepository.findByRide(ride)
                 .stream()
@@ -913,8 +940,11 @@ public class RideService {
                 .orElseThrow(() -> new RuntimeException("You are not part of this ride"));
 
         if (ridePassenger.getStatus() == RidePassengerStatus.LEFT
-                || ridePassenger.getStatus() == RidePassengerStatus.REJECTED) {
-            throw new IllegalStateException("You have already left this ride");
+                || ridePassenger.getStatus() == RidePassengerStatus.REJECTED
+                || ridePassenger.getStatus() == RidePassengerStatus.DROPPED
+                || ridePassenger.getStatus() == RidePassengerStatus.COMPLETED) {
+            throw new IllegalStateException("Ride participation cannot be cancelled in status "
+                    + ridePassenger.getStatus());
         }
 
         removePassengerFromPool(ride, ridePassenger);

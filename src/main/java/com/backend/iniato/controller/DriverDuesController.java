@@ -68,8 +68,10 @@ public class DriverDuesController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
 
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(size, 100));
         return ResponseEntity.ok(driverDuesService
-                .ledgerEntriesFor(currentDriver(), PageRequest.of(page, Math.min(size, 100)))
+                .ledgerEntriesFor(currentDriver(), PageRequest.of(safePage, safeSize))
                 .getContent());
     }
 

@@ -180,8 +180,8 @@ public class DriverDuesService {
                     .build());
         } catch (DataIntegrityViolationException alreadyAccrued) {
             // Another thread won the race on the same event. The unique
-            // constraint — not the pre-check above — is the real guarantee.
-            throw alreadyAccrued;
+            // constraint is the real guarantee — return current balance idempotently.
+            return balanceFor(driver);
         }
 
         return balanceAfter;

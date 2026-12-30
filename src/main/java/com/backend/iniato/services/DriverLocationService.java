@@ -107,10 +107,13 @@ public class DriverLocationService {
         if (dto == null || dto.getDriverId() == null) return;
         final Long driverId = dto.getDriverId();
 
-        // 1. Redis Geo — the live position readers actually use. No DB touch:
-        //    the geo set is keyed by driver id, so no User load is needed.
-        driverLocationGeoRepository.addDriverLocation(
-                driverId, dto.getLatitude(), dto.getLongitude());
+        // 1. Redis Geo — best-effort so a Redis outage never stops live WS tracking.
+        try {
+            driverLocationGeoRepository.addDriverLocation(
+                    driverId, dto.getLatitude(), dto.getLongitude());
+        } catch (Exception e) {
+            log.warn("Could not update Redis geo for driver {}: {}", driverId, e.getMessage());
+        }
 
         // 2. Broadcast to passengers tracking this ride.
         //

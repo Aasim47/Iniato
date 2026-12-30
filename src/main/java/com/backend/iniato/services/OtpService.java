@@ -9,6 +9,8 @@ import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.concurrent.TimeUnit;
 
@@ -28,19 +30,21 @@ public class OtpService {
 
     // Redis key prefixes
     private static final String OTP_KEY       = "otp:code:";      // otp:code:<phone>    → 6-digit code
+    private static final String ATTEMPTS_KEY  = "otp:attempts:";  // otp:attempts:<phone> → failed verify count
     private static final String COOLDOWN_KEY  = "otp:cooldown:";  // otp:cooldown:<phone> → rate-limit flag
     private static final String VERIFIED_KEY  = "otp:verified:";  // otp:verified:<phone> → post-verify flag
 
-    // TTLs
+    // TTLs & limits
     private static final long OTP_TTL_SECONDS      = 5  * 60;  // OTP valid for 5 min
     private static final long COOLDOWN_TTL_SECONDS = 60;        // 60-sec resend cooldown
     private static final long VERIFIED_TTL_SECONDS = 5  * 60;  // verified flag lasts 5 min
+    private static final long MAX_VERIFY_ATTEMPTS  = 5;
 
     @Value("${fast2sms.api-key}")
     private String fast2SmsApiKey;
 
-    /** When true, OTP is only logged — no SMS is sent. Safe for local dev. */
-    @Value("${otp.dev-mode:true}")
+    /** When true, OTP is only logged — no SMS is sent. Safe for local dev only. */
+    @Value("${otp.dev-mode:false}")
     private boolean devMode;
 
     private final RedisTemplate<String, Object> redisTemplate;
@@ -70,9 +74,10 @@ public class OtpService {
 
         String otp = generateOtp();
 
-        // Store OTP in Redis
+        // Store OTP in Redis and reset failed attempt counter
         redisTemplate.opsForValue().set(
                 OTP_KEY + phoneNumber, otp, OTP_TTL_SECONDS, TimeUnit.SECONDS);
+        redisTemplate.delete(ATTEMPTS_KEY + phoneNumber);
 
         // Set resend cooldown
         redisTemplate.opsForValue().set(
@@ -91,6 +96,9 @@ public class OtpService {
      * Marks the phone as verified in Redis on success.
      */
     public boolean verifyOtp(String phoneNumber, String submittedOtp) {
+        if (submittedOtp == null || submittedOtp.isBlank()) {
+            return false;
+        }
         String stored = (String) redisTemplate.opsForValue().get(OTP_KEY + phoneNumber);
 
         if (stored == null) {
@@ -98,13 +106,25 @@ public class OtpService {
             return false;
         }
 
-        if (!stored.equals(submittedOtp.trim())) {
-            log.debug("OTP mismatch for {}: expected {}, got {}", phoneNumber, stored, submittedOtp);
+        boolean matches = MessageDigest.isEqual(
+                stored.getBytes(StandardCharsets.UTF_8),
+                submittedOtp.trim().getBytes(StandardCharsets.UTF_8));
+        if (!matches) {
+            Long attempts = redisTemplate.opsForValue().increment(ATTEMPTS_KEY + phoneNumber);
+            redisTemplate.expire(ATTEMPTS_KEY + phoneNumber, OTP_TTL_SECONDS, TimeUnit.SECONDS);
+            if (attempts != null && attempts >= MAX_VERIFY_ATTEMPTS) {
+                redisTemplate.delete(OTP_KEY + phoneNumber);
+                redisTemplate.delete(ATTEMPTS_KEY + phoneNumber);
+                log.warn("OTP invalidated after {} failed attempts for {}", attempts, phoneNumber);
+            } else {
+                log.debug("OTP mismatch for {}", phoneNumber);
+            }
             return false;
         }
 
         // Consume the OTP immediately (single-use)
         redisTemplate.delete(OTP_KEY + phoneNumber);
+        redisTemplate.delete(ATTEMPTS_KEY + phoneNumber);
 
         // Mark phone as verified for 5 min (registration window)
         redisTemplate.opsForValue().set(

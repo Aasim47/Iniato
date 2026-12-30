@@ -67,6 +67,10 @@ public class NotificationService {
     public void notifyDriverRideCancelled(Long driverId, RideCancelledEvent event) {
         messagingTemplate.convertAndSend("/topic/driver/" + driverId + "/ride-cancelled", event);
     }
+    /** Notify all passengers on a ride that the ride was cancelled. */
+    public void broadcastRideCancelled(Long rideId, RideCancelledEvent event) {
+        messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);
+    }
     /** Broadcast updated route info (seat count, status) to all waiting riders. */
     public void broadcastRouteUpdated(RouteResponseDTO routeDTO) {
         messagingTemplate.convertAndSend("/topic/routes/updated", routeDTO);
@@ -80,6 +84,11 @@ public class NotificationService {
     /** Notify driver that a direct ride was accepted. */
     public void notifyDriverDirectRideAccepted(DirectRideResponseDTO directRide) {
         messagingTemplate.convertAndSend("/topic/driver/" + directRide.getDriverId() + "/direct-ride-accepted", directRide);
+    }
+
+    /** Broadcast that a direct ride was accepted (so the waiting rider updates immediately). */
+    public void broadcastDirectRideAccepted(DirectRideResponseDTO directRide) {
+        messagingTemplate.convertAndSend("/topic/direct-rides/" + directRide.getId() + "/accepted", directRide);
     }
 
     /** Notify driver that a direct ride was declined. */

@@ -88,7 +88,7 @@ class DriverLocationServiceThrottleTest {
         // Throttling must never degrade live tracking — Redis holds the live
         // position and the broadcast is what passengers actually see.
         verify(geoRepository, times(50)).addDriverLocation(1L, 21.47, 83.97);
-        verify(messagingTemplate, times(50)).convertAndSend(eqTopic("/topic/ride/99"), any(Object.class));
+        verify(messagingTemplate, times(50)).convertAndSend(eqTopic("/topic/ride/99/location"), any(Object.class));
     }
 
     @Test

@@ -111,9 +111,9 @@ public class MatchingServiceImpl implements MatchingService {
 
     @Override
     public List<Route> fetchActiveRoutesNearby(double lat, double lng, double radiusKm) {
-        // Convert radius in km to approximate degree delta (1° ≈ 111 km)
-        double delta = radiusKm / 111.0;
-        return routeRepository.findActiveRoutesNear(lat, lng, delta);
+        // PostGIS ST_DWithin on geography expects meters, not degrees.
+        double radiusMeters = radiusKm * 1000.0;
+        return routeRepository.findActiveRoutesNear(lat, lng, radiusMeters);
     }
 
     /**

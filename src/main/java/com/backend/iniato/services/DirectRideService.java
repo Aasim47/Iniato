@@ -65,6 +65,14 @@ public class DirectRideService {
                 new Coordinate(request.getDestLng(), request.getDestLat()));
         destination.setSRID(SRID);
 
+        if (passenger == null) {
+            throw new SecurityException("Authentication required");
+        }
+        int passengerCount = request.getPassengerCount() != null ? request.getPassengerCount() : 1;
+        if (passengerCount <= 0) {
+            throw new IllegalArgumentException("Passenger count must be at least 1");
+        }
+
         DirectRide directRide = DirectRide.builder()
                 .passenger(passenger)
                 .pickupLocation(pickup)
@@ -75,7 +83,7 @@ public class DirectRideService {
                 .status(RideStatus.REQUESTED)
                 .estimatedFare(calculateEstimatedFare(request))
                 .vehicleType(request.getVehicleType())
-                .passengerCount(request.getPassengerCount())
+                .passengerCount(passengerCount)
                 .pickupLat(request.getPickupLat())
                 .pickupLng(request.getPickupLng())
                 .destinationLat(request.getDestLat())
@@ -92,13 +100,16 @@ public class DirectRideService {
 
     @Transactional
     public DirectRideResponseDTO acceptDirectRide(Long rideId, User driver) {
-        DirectRide directRide = directRideRepository.findById(rideId)
+        if (driver == null) {
+            throw new SecurityException("Authentication required");
+        }
+        DirectRide directRide = directRideRepository.findByIdForUpdate(rideId)
                 .orElseThrow(() -> new RuntimeException("Direct ride not found"));
 
         // Accepting a ride is taking on new work — blocked while dues are unpaid.
         driverDuesService.assertCanDrive(driver);
 
-        if (directRide.getStatus() != RideStatus.REQUESTED) {
+        if (directRide.getStatus() != RideStatus.REQUESTED || directRide.getDriver() != null) {
             throw new IllegalStateException("Ride is not available for acceptance");
         }
 
@@ -110,12 +121,16 @@ public class DirectRideService {
 
         DirectRideResponseDTO response = toResponse(savedRide);
         notificationService.notifyDriverDirectRideAccepted(response);
+        notificationService.broadcastDirectRideAccepted(response);
 
         return response;
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public DirectRideResponseDTO declineDirectRide(Long rideId, User driver) {
+        if (driver == null) {
+            throw new SecurityException("Authentication required");
+        }
         DirectRide directRide = directRideRepository.findById(rideId)
                 .orElseThrow(() -> new RuntimeException("Direct ride not found"));
 
@@ -123,12 +138,12 @@ public class DirectRideService {
             throw new IllegalStateException("Ride is not available for decline");
         }
 
-        directRide.setStatus(RideStatus.CANCELLED);
-        DirectRide savedRide = directRideRepository.save(directRide);
-
-        notificationService.notifyDriverDirectRideDeclined(toResponse(savedRide));
-
-        return toResponse(savedRide);
+        // One driver declining must NOT cancel the ride for the rider or other drivers.
+        DirectRideResponseDTO response = toResponse(directRide);
+        if (directRide.getDriver() != null && directRide.getDriver().getId().equals(driver.getId())) {
+            notificationService.notifyDriverDirectRideDeclined(response);
+        }
+        return response;
     }
 
     @Transactional

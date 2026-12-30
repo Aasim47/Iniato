@@ -42,6 +42,9 @@ public class PaymentService {
             throw new IllegalStateException(
                     "Cannot split fare: no completed passengers on this ride");
         }
+        if (request.getAmount() <= 0) {
+            throw new IllegalArgumentException("Payment amount must be positive");
+        }
         double splitAmount = request.getAmount() / passengerCount;
 
         for (RidePassenger rp : completed) {

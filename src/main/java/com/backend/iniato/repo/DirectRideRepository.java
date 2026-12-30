@@ -3,7 +3,9 @@ package com.backend.iniato.repo;
 import com.backend.iniato.entity.DirectRide;
 import com.backend.iniato.entity.User;
 import com.backend.iniato.enums.RideStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -12,6 +14,10 @@ import java.util.List;
 import java.util.Optional;
 
 public interface DirectRideRepository extends JpaRepository<DirectRide, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT d FROM DirectRide d WHERE d.id = :id")
+    Optional<DirectRide> findByIdForUpdate(@Param("id") Long id);
 
     List<DirectRide> findByPassenger(User passenger);
 

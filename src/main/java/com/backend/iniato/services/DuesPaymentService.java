@@ -129,6 +129,12 @@ public class DuesPaymentService {
             throw new SecurityException("Payment signature could not be verified.");
         }
 
+        DuesPayment payment = duesPaymentRepository.findByRazorpayOrderId(orderId)
+                .orElseThrow(() -> new RuntimeException("Payment order not found"));
+        if (payment.getDriver() == null || !payment.getDriver().getId().equals(driver.getId())) {
+            throw new SecurityException("Payment order does not belong to this driver.");
+        }
+
         settle(orderId, paymentId, signature);
         return driverDuesService.statusFor(driver);
     }

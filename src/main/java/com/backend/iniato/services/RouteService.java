@@ -241,6 +241,9 @@ public class RouteService {
                 .orElseThrow(() -> new RuntimeException("Route not found"));
         if (!route.getDriver().getId().equals(driver.getId()))
             throw new SecurityException("Unauthorized: not your route");
+        if ("COMPLETED".equals(route.getStatus()) || "CANCELLED".equals(route.getStatus())) {
+            throw new IllegalStateException("Route cannot be cancelled in status " + route.getStatus());
+        }
 
         LocalDateTime now = LocalDateTime.now();
         route.setStatus("CANCELLED");
@@ -268,6 +271,7 @@ public class RouteService {
             event.rideId = String.valueOf(ride.getId());
             event.reason = "Driver cancelled the route";
             notificationService.notifyDriverRideCancelled(driver.getId(), event);
+            notificationService.broadcastRideCancelled(ride.getId(), event);
         });
 
         // A cancelled route must stop appearing in discovery at once.
@@ -298,6 +302,9 @@ public class RouteService {
             Long completedRideId = rideRepository.findByRoute(route)
                     .map(Ride::getId).orElse(null);
             return toResponse(route, completedRideId);
+        }
+        if ("CANCELLED".equals(route.getStatus())) {
+            throw new IllegalStateException("Cannot complete a cancelled route");
         }
 
         LocalDateTime now = LocalDateTime.now();

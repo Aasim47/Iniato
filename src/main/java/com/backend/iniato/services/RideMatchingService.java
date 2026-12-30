@@ -81,13 +81,25 @@ public class RideMatchingService {
                 new Coordinate(requestDTO.getDestLng(), requestDTO.getDestLat()));
         destination.setSRID(SRID);
 
+        java.time.LocalDateTime parsedTime = java.time.LocalDateTime.now();
+        String rawTime = requestDTO.getPickupTime();
+        if (rawTime != null && !rawTime.isBlank()) {
+            try {
+                parsedTime = java.time.OffsetDateTime.parse(rawTime)
+                        .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
+                        .toLocalDateTime();
+            } catch (java.time.format.DateTimeParseException e) {
+                parsedTime = java.time.LocalDateTime.parse(rawTime);
+            }
+        }
+
         RideRequest rideRequest = RideRequest.builder()
                 .passenger(passenger)
                 .pickupLocation(pickup)
                 .destinationLocation(destination)
                 .pickupLocationName(requestDTO.getPickupLocation())
                 .destinationName(requestDTO.getDestination())
-                .pickupTime(java.time.LocalDateTime.parse(requestDTO.getPickupTime()))
+                .pickupTime(parsedTime)
                 .status("REQUESTED")
                 .build();
 

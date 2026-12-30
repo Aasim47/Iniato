@@ -12,6 +12,7 @@ public class RiderRegisterRequest {
     @NotBlank(message = "Name is required")
     private String name;
 
+    @NotNull(message = "Gender is required")
     private Gender gender;
 
     private String preferredPaymentMethod;
