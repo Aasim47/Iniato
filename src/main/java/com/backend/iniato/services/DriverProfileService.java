@@ -1,6 +1,6 @@
 package com.backend.iniato.services;
 
-
+import com.backend.iniato.config.CacheConfig;
 import com.backend.iniato.dto.DriverProfileRequest;
 import com.backend.iniato.dto.DriverProfileResponse;
 import com.backend.iniato.dto.DuesStatusResponse;
@@ -9,6 +9,9 @@ import com.backend.iniato.entity.User;
 import com.backend.iniato.enums.DriverStatus;
 import com.backend.iniato.enums.VehicleType;
 import com.backend.iniato.repo.DriverProfileRepository;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,19 +21,36 @@ public class DriverProfileService {
     private final DriverProfileRepository driverProfileRepository;
     private final DriverDuesService driverDuesService;
     private final UserLookupService userLookupService;
+    private final ApplicationContext applicationContext;
 
     public DriverProfileService(DriverProfileRepository driverProfileRepository,
                                 DriverDuesService driverDuesService,
-                                UserLookupService userLookupService) {
+                                UserLookupService userLookupService,
+                                ApplicationContext applicationContext) {
         this.driverProfileRepository = driverProfileRepository;
         this.driverDuesService = driverDuesService;
         this.userLookupService = userLookupService;
+        this.applicationContext = applicationContext;
+    }
+
+    private DriverProfileService self() {
+        return applicationContext.getBean(DriverProfileService.class);
     }
 
     @Transactional(readOnly = true)
     public DriverProfileResponse getProfile() {
-        return buildResponse(userLookupService.currentUser());
+        User user = userLookupService.currentUser();
+        return self().getProfileCached(user.getId(), user);
     }
+
+    @Cacheable(value = CacheConfig.DRIVER_PROFILES_CACHE, key = "#userId")
+    @Transactional(readOnly = true)
+    public DriverProfileResponse getProfileCached(Long userId, User user) {
+        return buildResponse(user);
+    }
+
+    @CacheEvict(value = CacheConfig.DRIVER_PROFILES_CACHE, key = "#userId")
+    public void evictProfile(Long userId) {}
 
     @Transactional
     public DriverProfileResponse updateProfile(DriverProfileRequest request) {
@@ -42,16 +62,24 @@ public class DriverProfileService {
         profile.setPhoneNumber(request.getPhoneNumber());
         profile.setVehicleRegistration(request.getVehicleRegistration());
         profile.setLicenseNumber(request.getLicenseNumber());
+        if (request.getUpiId() != null) {
+            String trimmedUpi = request.getUpiId().trim();
+            if (trimmedUpi.isEmpty()) {
+                profile.setUpiId(null);
+            } else if (!trimmedUpi.matches("^[a-zA-Z0-9.\\-_]{2,256}@[a-zA-Z]{2,64}$")) {
+                throw new IllegalArgumentException("Invalid UPI ID format (expected e.g. name@upi)");
+            } else {
+                profile.setUpiId(trimmedUpi);
+            }
+        }
         if (request.getVehicleType() != null) {
             // Tolerates legacy values ("AUTO_RICKSHAW", "CAR") sent by older app builds.
             profile.setVehicleType(VehicleType.fromLegacy(request.getVehicleType()));
         }
 
         driverProfileRepository.save(profile);
+        self().evictProfile(user.getId());
 
-        // Build the response from what we already hold. This used to call
-        // getProfile(), which re-ran the whole read path — the user lookup and
-        // the profile load — immediately after writing it.
         return buildResponse(user, profile);
     }
 
@@ -69,6 +97,7 @@ public class DriverProfileService {
 
         profile.setStatus(status);
         driverProfileRepository.save(profile);
+        self().evictProfile(user.getId());
 
         return buildResponse(user, profile);
     }
@@ -99,6 +128,7 @@ public class DriverProfileService {
                 .phoneNumber(profile.getPhoneNumber())
                 .vehicleRegistration(profile.getVehicleRegistration())
                 .licenseNumber(profile.getLicenseNumber())
+                .upiId(profile.getUpiId())
                 .vehicleType(profile.getVehicleType() != null
                         ? profile.getVehicleType().name() : null)
                 .seatCapacity(profile.getVehicleType() != null

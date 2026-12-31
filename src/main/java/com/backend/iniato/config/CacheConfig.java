@@ -64,8 +64,21 @@ public class CacheConfig implements CachingConfigurer {
     /** Rider-facing route discovery — a polling endpoint. */
     public static final String NEARBY_ROUTES_CACHE = "nearbyRoutes";
 
+    /** Driver & passenger profiles (evicted on write). */
+    public static final String DRIVER_PROFILES_CACHE = "driverProfiles";
+    public static final String PASSENGER_PROFILES_CACHE = "passengerProfiles";
+
+    /** Hot routeId -> rideId lookup used on location updates. */
+    public static final String ROUTE_RIDE_IDS_CACHE = "routeRideIds";
+
+    /** Driver-facing available direct rides by rounded geo-bucket. */
+    public static final String AVAILABLE_DIRECT_RIDES_CACHE = "availableDirectRides";
+
     private static final Duration USERS_TTL = Duration.ofMinutes(10);
     private static final Duration NEARBY_ROUTES_TTL = Duration.ofSeconds(8);
+    private static final Duration PROFILES_TTL = Duration.ofMinutes(10);
+    private static final Duration ROUTE_RIDE_ID_TTL = Duration.ofMinutes(5);
+    private static final Duration DIRECT_RIDES_TTL = Duration.ofSeconds(5);
 
     /**
      * The Redis-backed cache manager.
@@ -92,7 +105,11 @@ public class CacheConfig implements CachingConfigurer {
                 .cacheDefaults(defaults)
                 .withInitialCacheConfigurations(Map.of(
                         USERS_CACHE, defaults.entryTtl(USERS_TTL),
-                        NEARBY_ROUTES_CACHE, defaults.entryTtl(NEARBY_ROUTES_TTL)))
+                        NEARBY_ROUTES_CACHE, defaults.entryTtl(NEARBY_ROUTES_TTL),
+                        DRIVER_PROFILES_CACHE, defaults.entryTtl(PROFILES_TTL),
+                        PASSENGER_PROFILES_CACHE, defaults.entryTtl(PROFILES_TTL),
+                        ROUTE_RIDE_IDS_CACHE, defaults.entryTtl(ROUTE_RIDE_ID_TTL),
+                        AVAILABLE_DIRECT_RIDES_CACHE, defaults.entryTtl(DIRECT_RIDES_TTL)))
                 .build();
     }
 
@@ -175,6 +192,12 @@ public class CacheConfig implements CachingConfigurer {
     @Bean
     @ConditionalOnMissingBean({CacheManager.class, RedisConnectionFactory.class})
     public CacheManager inMemoryCacheManager() {
-        return new ConcurrentMapCacheManager(USERS_CACHE, NEARBY_ROUTES_CACHE);
+        return new ConcurrentMapCacheManager(
+                USERS_CACHE,
+                NEARBY_ROUTES_CACHE,
+                DRIVER_PROFILES_CACHE,
+                PASSENGER_PROFILES_CACHE,
+                ROUTE_RIDE_IDS_CACHE,
+                AVAILABLE_DIRECT_RIDES_CACHE);
     }
 }

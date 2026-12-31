@@ -1,16 +1,22 @@
 package com.backend.iniato.services;
 
+import com.backend.iniato.config.CacheConfig;
 import com.backend.iniato.config.DuesExceededException;
 import com.backend.iniato.dto.DuesLedgerEntry;
 import com.backend.iniato.dto.DuesStatusResponse;
 import com.backend.iniato.entity.DriverDuesAccount;
 import com.backend.iniato.entity.DriverDuesTransaction;
+import com.backend.iniato.entity.DriverProfile;
 import com.backend.iniato.entity.RideSettlement;
 import com.backend.iniato.entity.User;
+import com.backend.iniato.enums.DriverStatus;
 import com.backend.iniato.enums.DuesEntryType;
 import com.backend.iniato.repo.DriverDuesAccountRepository;
 import com.backend.iniato.repo.DriverDuesTransactionRepository;
+import com.backend.iniato.repo.DriverProfileRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -40,13 +46,23 @@ public class DriverDuesService {
 
     private final DriverDuesAccountRepository accountRepository;
     private final DriverDuesTransactionRepository transactionRepository;
+    private final DriverProfileRepository driverProfileRepository;
     private final BigDecimal threshold;
 
     public DriverDuesService(DriverDuesAccountRepository accountRepository,
                              DriverDuesTransactionRepository transactionRepository,
+                             BigDecimal threshold) {
+        this(accountRepository, transactionRepository, null, threshold);
+    }
+
+    @Autowired
+    public DriverDuesService(DriverDuesAccountRepository accountRepository,
+                             DriverDuesTransactionRepository transactionRepository,
+                             DriverProfileRepository driverProfileRepository,
                              @Value("${iniato.dues.threshold:100}") BigDecimal threshold) {
         this.accountRepository = accountRepository;
         this.transactionRepository = transactionRepository;
+        this.driverProfileRepository = driverProfileRepository;
         this.threshold = threshold.setScale(MONEY_SCALE, MONEY_ROUNDING);
     }
 
@@ -151,6 +167,7 @@ public class DriverDuesService {
      *
      * @return the balance after this accrual
      */
+    @CacheEvict(value = CacheConfig.DRIVER_PROFILES_CACHE, key = "#driver.id", condition = "#driver != null && #driver.id != null")
     @Transactional(propagation = Propagation.REQUIRED)
     public BigDecimal accrue(User driver, BigDecimal amount,
                              String dedupeKey, RideSettlement settlement) {
@@ -184,6 +201,17 @@ public class DriverDuesService {
             return balanceFor(driver);
         }
 
+        // Auto-flip driver OFFLINE once they reach the dues threshold so they
+        // stop receiving new ride requests they cannot accept.
+        if (driverProfileRepository != null && balanceAfter.compareTo(threshold) >= 0) {
+            driverProfileRepository.findByUser(driver).ifPresent(profile -> {
+                if (profile.getStatus() == DriverStatus.ONLINE) {
+                    profile.setStatus(DriverStatus.OFFLINE);
+                    driverProfileRepository.save(profile);
+                }
+            });
+        }
+
         return balanceAfter;
     }
 
@@ -195,6 +223,7 @@ public class DriverDuesService {
      *
      * @return the balance after payment
      */
+    @CacheEvict(value = CacheConfig.DRIVER_PROFILES_CACHE, key = "#driver.id", condition = "#driver != null && #driver.id != null")
     @Transactional(propagation = Propagation.REQUIRED)
     public BigDecimal recordPayment(User driver, BigDecimal amount,
                                     String orderId, String paymentId) {

@@ -32,7 +32,8 @@ public interface DirectRideRepository extends JpaRepository<DirectRide, Long> {
     @Query("SELECT d FROM DirectRide d WHERE d.status = :status AND d.driver IS NULL")
     List<DirectRide> findAvailableRides(@Param("status") RideStatus status);
 
-    @Query(value = "SELECT * FROM direct_rides d WHERE d.status = :#{#status.name()} AND d.driver_user_id IS NULL AND ST_DistanceSphere(d.pickup_location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)) <= :radius", nativeQuery = true)
+    @Query(value = "SELECT * FROM direct_rides d WHERE d.status = :#{#status.name()} AND d.driver_user_id IS NULL " +
+            "AND ST_DWithin(d.pickup_location::geography, CAST(ST_SetSRID(ST_MakePoint(:lng, :lat), 4326) AS geography), :radius)", nativeQuery = true)
     List<DirectRide> findAvailableRidesWithinRadius(@Param("status") RideStatus status, @Param("lat") double lat, @Param("lng") double lng, @Param("radius") double radius);
 
     @Query("SELECT d FROM DirectRide d WHERE d.status = :status AND d.driver IS NOT NULL")

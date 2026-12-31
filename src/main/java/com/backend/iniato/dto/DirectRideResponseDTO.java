@@ -31,6 +31,7 @@ public class DirectRideResponseDTO {
     private Integer passengerCount;
     private String passengerName;
     private String driverName;
+    private String driverUpiId;
     private Double driverRating;
 
     /**

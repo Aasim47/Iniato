@@ -185,6 +185,17 @@ public class RouteService {
                 .collect(Collectors.toMap(rd -> rd.getRoute().getId(), rd -> rd, (a, b) -> a));
     }
 
+    @Cacheable(value = CacheConfig.ROUTE_RIDE_IDS_CACHE, key = "#routeId")
+    @Transactional(readOnly = true)
+    public Long findRideIdForRoute(Long routeId) {
+        return rideRepository.findByRoute(routeRepository.getReferenceById(routeId))
+                .map(Ride::getId)
+                .orElse(null);
+    }
+
+    @CacheEvict(value = CacheConfig.ROUTE_RIDE_IDS_CACHE, key = "#routeId")
+    public void evictRouteRideId(Long routeId) {}
+
     /** Driver updates their current location — broadcasts to passengers on the active ride. */
     @Transactional(readOnly = true)
     public void updateLocation(Long routeId, RouteUpdateLocationRequest request, User driver) {
@@ -192,21 +203,16 @@ public class RouteService {
                 .orElseThrow(() -> new RuntimeException("Route not found"));
         if (!route.getDriver().getId().equals(driver.getId()))
             throw new SecurityException("Unauthorized: not your route");
-        rideRepository.findByRoute(route).ifPresent(ride -> {
-            // Same topic AND same payload shape as the WebSocket path in
-            // DriverLocationService. The two disagreed: this one sent
-            // {driverId:"7", lat, lng} while the rider app parses
-            // {driverId:7, latitude, longitude} — so every field came through as
-            // 0 and the marker sat at the equator. DriverLocationBroadcastDTO is
-            // the shape the client actually reads.
+        Long rideId = self().findRideIdForRoute(routeId);
+        if (rideId != null) {
             notificationService.broadcastLocationUpdate(
-                    ride.getId(),
+                    rideId,
                     new DriverLocationBroadcastDTO(
                             driver.getId(),
                             request.lat,
                             request.lng,
                             LocalDateTime.now().toString()));
-        });
+        }
     }
 
     /** Returns all routes (active + completed) for the current driver. */
@@ -275,6 +281,7 @@ public class RouteService {
         });
 
         // A cancelled route must stop appearing in discovery at once.
+        self().evictRouteRideId(routeId);
         evictNearbyRoutesAfterCommit();
 
         // Remove the card from RouteMatchScreen for all waiting riders
@@ -334,16 +341,19 @@ public class RouteService {
             VehicleType vehicle = route.getVehicleType() != null ? route.getVehicleType() : VehicleType.AUTO;
             DynamicPoolFareResult dynamicFares = fareCalculationService.calculateDynamicPoolFares(vehicle, travelled);
 
-            for (RidePassenger rp : travelled) {
+            // Only update fares for passengers completing NOW — never mutate
+            // already-dropped passengers' locked fares.
+            for (RidePassenger rp : confirmed) {
                 if (rp.getPassenger() != null) {
                     Double share = dynamicFares.getPassengerFares().get(rp.getPassenger().getId());
                     if (share != null) rp.setFareShare(share);
                 }
             }
-            ridePassengerRepository.saveAll(travelled);
+            ridePassengerRepository.saveAll(confirmed);
 
             rideSettlementService.settlePooledRide(ride, travelled);
 
+            DriverProfile driverProfile = driverProfileRepository.findByUser(driver).orElse(null);
             List<RideCompletedEvent> events = new ArrayList<>();
             for (RidePassenger rp : confirmed) {
                 RideCompletedEvent event = new RideCompletedEvent();
@@ -355,6 +365,10 @@ public class RouteService {
                 event.distanceKm = dynamicFares.getPassengerDistances().getOrDefault(rp.getPassenger().getId(), 0.0);
                 if (rp.getConvenienceFee() != null) {
                     event.convenienceFee = rp.getConvenienceFee().doubleValue();
+                }
+                if (driverProfile != null) {
+                    event.driverName = driverProfile.getFullName();
+                    event.driverUpiId = driverProfile.getUpiId();
                 }
                 events.add(event);
             }
@@ -374,6 +388,7 @@ public class RouteService {
         }
 
         // A completed route is no longer bookable — drop it from discovery now.
+        self().evictRouteRideId(routeId);
         evictNearbyRoutesAfterCommit();
 
         return toResponse(route, ride != null ? ride.getId() : null);

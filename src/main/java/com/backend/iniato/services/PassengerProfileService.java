@@ -1,12 +1,15 @@
 package com.backend.iniato.services;
 
-
+import com.backend.iniato.config.CacheConfig;
 import com.backend.iniato.dto.PassengerProfileRequest;
 import com.backend.iniato.dto.PassengerProfileResponse;
 import com.backend.iniato.entity.PassengerProfile;
 import com.backend.iniato.entity.User;
 import com.backend.iniato.repo.PassengerProfileRepository;
 import com.backend.iniato.repo.UserRepository;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,23 +19,39 @@ public class PassengerProfileService {
     private final PassengerProfileRepository passengerProfileRepository;
     private final UserRepository userRepository;
     private final UserLookupService userLookupService;
+    private final ApplicationContext applicationContext;
 
     public PassengerProfileService(PassengerProfileRepository passengerProfileRepository,
                                    UserRepository userRepository,
-                                   UserLookupService userLookupService) {
+                                   UserLookupService userLookupService,
+                                   ApplicationContext applicationContext) {
         this.passengerProfileRepository = passengerProfileRepository;
         this.userRepository = userRepository;
         this.userLookupService = userLookupService;
+        this.applicationContext = applicationContext;
+    }
+
+    private PassengerProfileService self() {
+        return applicationContext.getBean(PassengerProfileService.class);
     }
 
     @Transactional(readOnly = true)
     public PassengerProfileResponse getProfile() {
         User user = userLookupService.currentUser();
+        return self().getProfileCached(user.getId(), user);
+    }
+
+    @Cacheable(value = CacheConfig.PASSENGER_PROFILES_CACHE, key = "#userId")
+    @Transactional(readOnly = true)
+    public PassengerProfileResponse getProfileCached(Long userId, User user) {
         PassengerProfile profile = passengerProfileRepository.findByUser(user)
                 .orElseThrow(() -> new RuntimeException("Profile not found"));
 
         return toResponse(user, profile);
     }
+
+    @CacheEvict(value = CacheConfig.PASSENGER_PROFILES_CACHE, key = "#userId")
+    public void evictProfile(Long userId) {}
 
     @Transactional
     public PassengerProfileResponse updateProfile(PassengerProfileRequest request) {
@@ -62,6 +81,7 @@ public class PassengerProfileService {
         }
 
         passengerProfileRepository.save(profile);
+        self().evictProfile(current.getId());
 
         if (phoneChanged) {
             // Evict both the old identifier (or the next login would resolve a

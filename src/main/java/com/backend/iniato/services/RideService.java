@@ -36,6 +36,7 @@ public class RideService {
     private final DriverLocationRepository driverLocationRepository;
     private final NotificationService notificationService;
     private final FareCalculationService fareCalculationService;
+    private final PlatformFeeService platformFeeService;
     private final RideSettlementService rideSettlementService;
     private final DriverDuesService driverDuesService;
     private final UserLookupService userLookupService;
@@ -60,6 +61,7 @@ public class RideService {
                        DriverLocationRepository driverLocationRepository,
                        NotificationService notificationService,
                        FareCalculationService fareCalculationService,
+                       PlatformFeeService platformFeeService,
                        RideSettlementService rideSettlementService,
                        DriverDuesService driverDuesService,
                        UserLookupService userLookupService) {
@@ -77,6 +79,7 @@ public class RideService {
         this.driverLocationRepository = driverLocationRepository;
         this.notificationService = notificationService;
         this.fareCalculationService = fareCalculationService;
+        this.platformFeeService = platformFeeService;
     }
 
     /**
@@ -611,6 +614,7 @@ public class RideService {
 
         rideSettlementService.settlePooledRide(ride, travelled);
 
+        DriverProfile driverProfile = driverProfileRepository.findByUser(driver).orElse(null);
         List<RideCompletedEvent> events = new ArrayList<>();
         for (RidePassenger rp : confirmed) {
             RideCompletedEvent event = new RideCompletedEvent();
@@ -622,6 +626,10 @@ public class RideService {
             event.distanceKm = dynamicFares.getPassengerDistances().getOrDefault(rp.getPassenger().getId(), 0.0);
             if (rp.getConvenienceFee() != null) {
                 event.convenienceFee = rp.getConvenienceFee().doubleValue();
+            }
+            if (driverProfile != null) {
+                event.driverName = driverProfile.getFullName();
+                event.driverUpiId = driverProfile.getUpiId();
             }
             events.add(event);
         }
@@ -675,6 +683,12 @@ public class RideService {
         recalculateAndBroadcastPoolFares(ride);
 
         Double fare = ridePassenger.getFareShare() != null ? ridePassenger.getFareShare() : 0.0;
+        java.math.BigDecimal convenienceFee = platformFeeService
+                .convenienceFeeFor(java.math.BigDecimal.valueOf(fare))
+                .min(java.math.BigDecimal.valueOf(fare));
+        ridePassenger.setConvenienceFee(convenienceFee);
+        ridePassengerRepository.save(ridePassenger);
+
         double distanceKm = 0.0;
         if (ridePassenger.getPickupLocation() != null && ridePassenger.getDestinationLocation() != null) {
             double straightLine = calculateDistance(
@@ -687,6 +701,7 @@ public class RideService {
             releaseSeat(ride.getRoute().getId());
         }
 
+        DriverProfile driverProfile = driverProfileRepository.findByUser(driver).orElse(null);
         DropPassengerEvent event = new DropPassengerEvent();
         event.rideId = String.valueOf(rideId);
         event.passengerPhone = ridePassenger.getPassenger().getPhoneNumber();
@@ -694,6 +709,11 @@ public class RideService {
                 ? ridePassenger.getPassenger().getEmail() : ridePassenger.getPassenger().getPhoneNumber();
         event.fareAmount = fare;
         event.distanceKm = distanceKm;
+        event.convenienceFee = convenienceFee.doubleValue();
+        if (driverProfile != null) {
+            event.driverName = driverProfile.getFullName();
+            event.driverUpiId = driverProfile.getUpiId();
+        }
         notificationService.notifyPassengerDropped(rideId, event);
     }
 
@@ -903,10 +923,16 @@ public class RideService {
                     : ride.getRoute().getCreatedAt();
         }
 
+        DriverProfile driverProfile = ride.getDriver() != null
+                ? driverProfileRepository.findByUser(ride.getDriver()).orElse(null)
+                : null;
+
         return RideResponseDTO.builder()
                 .rideId(ride.getId())
                 .driverEmail(ride.getDriver() != null ? ride.getDriver().getEmail() : null)
                 .driverPhone(ride.getDriver() != null ? ride.getDriver().getPhoneNumber() : null)
+                .driverName(driverProfile != null ? driverProfile.getFullName() : null)
+                .driverUpiId(driverProfile != null ? driverProfile.getUpiId() : null)
                 .pickupLocation(pickup)
                 .destination(dest)
                 .passengerPickup(passengerPickup)

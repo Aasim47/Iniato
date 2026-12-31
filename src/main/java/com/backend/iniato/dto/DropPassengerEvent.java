@@ -10,4 +10,6 @@ public class DropPassengerEvent {
     public double distanceKm;
     /** Iniato's share of {@link #fareAmount}, carved out rather than added on. */
     public double convenienceFee;
+    public String driverName;
+    public String driverUpiId;
 }

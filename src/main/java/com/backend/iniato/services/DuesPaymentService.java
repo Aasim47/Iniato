@@ -53,10 +53,11 @@ public class DuesPaymentService {
 
     /**
      * Open a Razorpay order for what the driver owes.
+     * Deliberately NOT @Transactional so the external Razorpay HTTP call never
+     * holds a scarce database connection from the pool.
      *
      * @param amount how much to pay, or {@code null} to clear the full balance
      */
-    @Transactional
     public DuesOrderResponse createOrder(User driver, BigDecimal amount) {
         requireGateway();
 

@@ -42,3 +42,19 @@ CREATE INDEX IF NOT EXISTS idx_routes_origin_location
 -- The column is already a geometry; the cast mirrors the query.
 CREATE INDEX IF NOT EXISTS idx_ride_requests_pickup_location
     ON ride_requests USING GIST ((pickup_location::geography));
+
+-- direct_rides.pickup_location — DirectRideRepository.findAvailableRidesWithinRadius.
+CREATE INDEX IF NOT EXISTS idx_direct_rides_pickup_location
+    ON direct_rides USING GIST ((pickup_location::geography));
+
+-- Hot filter / FK B-tree indexes for ride lists and earnings queries.
+CREATE INDEX IF NOT EXISTS idx_rides_status_driver
+    ON rides (status, driver_id);
+CREATE INDEX IF NOT EXISTS idx_direct_rides_status_driver
+    ON direct_rides (status, driver_user_id);
+CREATE INDEX IF NOT EXISTS idx_direct_rides_passenger
+    ON direct_rides (passenger_user_id);
+CREATE INDEX IF NOT EXISTS idx_ride_settlements_driver_settled
+    ON ride_settlements (driver_id, settled_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payments_ride
+    ON payments (ride_id);

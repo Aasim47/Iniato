@@ -91,11 +91,14 @@ public class RideSettlementService {
 
         PooledSettlement settled = platformFeeService.forPooledRide(total, legs);
 
-        // Write each rider's settled share back, so the receipt they see and
-        // the amount the driver collects agree with what was charged.
+        // Write each rider's settled share back so receipt and collected amount agree.
+        // Never overwrite an already-DROPPED passenger's locked fare after they left.
         List<RiderShare> shares = settled.shares();
         for (int i = 0; i < paying.size() && i < shares.size(); i++) {
             RidePassenger rp = paying.get(i);
+            if (rp.getStatus() == com.backend.iniato.enums.RidePassengerStatus.DROPPED) {
+                continue;
+            }
             RiderShare share = shares.get(i);
             rp.setFareShare(share.share().doubleValue());
             rp.setConvenienceFee(share.convenienceFee());

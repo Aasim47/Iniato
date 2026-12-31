@@ -20,6 +20,8 @@ public class DriverProfile {
     private String phoneNumber;
     private String vehicleRegistration;
     private String licenseNumber;
+    /** Driver's personal UPI ID (e.g. ramesh@okaxis) used to generate scannable payment QR. */
+    private String upiId;
     /**
      * Vehicle this driver operates. Determines the seat capacity of every
      * route they create and the fare band applied to it.

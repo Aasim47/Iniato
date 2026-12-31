@@ -1,7 +1,9 @@
 package com.backend.iniato.services;
 
+import com.backend.iniato.config.CacheConfig;
 import com.backend.iniato.dto.*;
 import com.backend.iniato.entity.*;
+import com.backend.iniato.enums.RideKind;
 import com.backend.iniato.enums.RideStatus;
 import com.backend.iniato.repo.*;
 import org.locationtech.jts.geom.GeometryFactory;
@@ -9,18 +11,20 @@ import org.locationtech.jts.geom.Point;
 import org.locationtech.jts.geom.PrecisionModel;
 import org.locationtech.jts.geom.Coordinate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
 public class DirectRideService {
 
     private static final int SRID = 4326;
+    private static final int GEO_CACHE_PRECISION = 3;
     private final DirectRideRepository directRideRepository;
     private final UserRepository userRepository;
     private final DriverLocationRepository driverLocationRepository;
@@ -30,7 +34,9 @@ public class DirectRideService {
     private final PassengerProfileRepository passengerProfileRepository;
     private final DriverProfileRepository driverProfileRepository;
     private final RideSettlementService rideSettlementService;
+    private final RideSettlementRepository rideSettlementRepository;
     private final DriverDuesService driverDuesService;
+    private final ApplicationContext applicationContext;
     private final GeometryFactory geometryFactory = new GeometryFactory(new PrecisionModel(), SRID);
 
     @Autowired
@@ -43,9 +49,13 @@ public class DirectRideService {
                             PassengerProfileRepository passengerProfileRepository,
                             DriverProfileRepository driverProfileRepository,
                             RideSettlementService rideSettlementService,
-                            DriverDuesService driverDuesService) {
+                            RideSettlementRepository rideSettlementRepository,
+                            DriverDuesService driverDuesService,
+                            ApplicationContext applicationContext) {
         this.rideSettlementService = rideSettlementService;
+        this.rideSettlementRepository = rideSettlementRepository;
         this.driverDuesService = driverDuesService;
+        this.applicationContext = applicationContext;
         this.directRideRepository = directRideRepository;
         this.userRepository = userRepository;
         this.driverLocationRepository = driverLocationRepository;
@@ -54,6 +64,15 @@ public class DirectRideService {
         this.notificationService = notificationService;
         this.passengerProfileRepository = passengerProfileRepository;
         this.driverProfileRepository = driverProfileRepository;
+    }
+
+    private DirectRideService self() {
+        return applicationContext.getBean(DirectRideService.class);
+    }
+
+    private static double round(double value, int decimals) {
+        double factor = Math.pow(10, decimals);
+        return Math.round(value * factor) / factor;
     }
 
     @Transactional
@@ -223,9 +242,7 @@ public class DirectRideService {
     }
 
     public List<DirectRideResponseDTO> getPassengerRides(User passenger) {
-        return directRideRepository.findByPassenger(passenger).stream()
-                .map(this::toResponse)
-                .collect(Collectors.toList());
+        return toResponseList(directRideRepository.findByPassenger(passenger));
     }
 
     /** Fetch a single direct ride owned by the passenger (O(1) status poll). */
@@ -236,17 +253,125 @@ public class DirectRideService {
     }
 
     public List<DirectRideResponseDTO> getDriverRides(User driver) {
-        return directRideRepository.findByDriver(driver).stream()
-                .map(this::toResponse)
-                .collect(Collectors.toList());
+        return toResponseList(directRideRepository.findByDriver(driver));
     }
 
     public List<DirectRideResponseDTO> getNearbyAvailableRides(double lat, double lng, double radiusMeters) {
-        List<DirectRide> availableRides = directRideRepository.findAvailableRidesWithinRadius(RideStatus.REQUESTED, lat, lng, radiusMeters);
+        return self().getNearbyAvailableRidesCached(
+                round(lat, GEO_CACHE_PRECISION),
+                round(lng, GEO_CACHE_PRECISION),
+                Math.round(radiusMeters / 500.0) * 500.0);
+    }
 
-        return availableRides.stream()
-                .map(this::toResponse)
+    @Cacheable(value = CacheConfig.AVAILABLE_DIRECT_RIDES_CACHE,
+            key = "#lat + ':' + #lng + ':' + #radiusMeters")
+    @Transactional(readOnly = true)
+    public List<DirectRideResponseDTO> getNearbyAvailableRidesCached(
+            double lat, double lng, double radiusMeters) {
+        List<DirectRide> availableRides = directRideRepository
+                .findAvailableRidesWithinRadius(RideStatus.REQUESTED, lat, lng, radiusMeters);
+        return toResponseList(availableRides);
+    }
+
+    /**
+     * Batch-map direct rides with 3 total queries instead of 3×N:
+     * passenger profiles, driver profiles, and completed ride settlements.
+     */
+    private List<DirectRideResponseDTO> toResponseList(List<DirectRide> rides) {
+        if (rides == null || rides.isEmpty()) return List.of();
+
+        Set<User> passengers = rides.stream()
+                .map(DirectRide::getPassenger)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Set<User> drivers = rides.stream()
+                .map(DirectRide::getDriver)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<Long> completedIds = rides.stream()
+                .filter(r -> r.getId() != null && r.getStatus() == RideStatus.COMPLETED)
+                .map(DirectRide::getId)
+                .toList();
+
+        Map<Long, PassengerProfile> passengerMap = passengers.isEmpty()
+                ? Map.of()
+                : passengerProfileRepository.findByUserIn(passengers).stream()
+                        .filter(p -> p.getUser() != null && p.getUser().getId() != null)
+                        .collect(Collectors.toMap(p -> p.getUser().getId(), p -> p, (a, b) -> a));
+
+        Map<Long, DriverProfile> driverMap = drivers.isEmpty()
+                ? Map.of()
+                : driverProfileRepository.findByUserIn(drivers).stream()
+                        .filter(d -> d.getUser() != null && d.getUser().getId() != null)
+                        .collect(Collectors.toMap(d -> d.getUser().getId(), d -> d, (a, b) -> a));
+
+        Map<Long, Double> feeMap = completedIds.isEmpty()
+                ? Map.of()
+                : rideSettlementRepository.findByRideKindAndRideIdIn(RideKind.DIRECT, completedIds).stream()
+                        .filter(s -> s.getRideId() != null && s.getConvenienceFee() != null)
+                        .collect(Collectors.toMap(
+                                RideSettlement::getRideId,
+                                s -> s.getConvenienceFee().doubleValue(),
+                                (a, b) -> a));
+
+        return rides.stream()
+                .map(ride -> mapDirectRide(
+                        ride,
+                        ride.getPassenger() != null ? passengerMap.get(ride.getPassenger().getId()) : null,
+                        ride.getDriver() != null ? driverMap.get(ride.getDriver().getId()) : null,
+                        ride.getId() != null ? feeMap.get(ride.getId()) : null))
                 .collect(Collectors.toList());
+    }
+
+    private DirectRideResponseDTO mapDirectRide(
+            DirectRide directRide,
+            PassengerProfile passengerProfile,
+            DriverProfile driverProfile,
+            Double convenienceFee) {
+        String passengerName = passengerProfile != null ? passengerProfile.getFullName() : null;
+        String driverName = null;
+        String driverUpiId = null;
+        Double driverRating = null;
+        String driverVehicleType = directRide.getVehicleType();
+        String driverVehicleNumber = directRide.getVehicleNumber();
+
+        if (driverProfile != null) {
+            driverName = driverProfile.getFullName();
+            driverUpiId = driverProfile.getUpiId();
+            driverRating = driverProfile.getAverageRating();
+            if (driverVehicleType == null && driverProfile.getVehicleType() != null) {
+                driverVehicleType = driverProfile.getVehicleType().name();
+            }
+            if (driverVehicleNumber == null) {
+                driverVehicleNumber = driverProfile.getVehicleRegistration();
+            }
+        }
+
+        return DirectRideResponseDTO.builder()
+                .id(directRide.getId())
+                .driverId(directRide.getDriver() != null ? directRide.getDriver().getId() : null)
+                .passengerId(directRide.getPassenger() != null ? directRide.getPassenger().getId() : null)
+                .pickupLat(directRide.getPickupLat())
+                .pickupLng(directRide.getPickupLng())
+                .destinationLat(directRide.getDestinationLat())
+                .destinationLng(directRide.getDestinationLng())
+                .pickupLocationName(directRide.getPickupLocationName())
+                .destinationName(directRide.getDestinationName())
+                .requestedTime(directRide.getRequestedTime())
+                .acceptedTime(directRide.getAcceptedTime())
+                .startTime(directRide.getStartTime())
+                .endTime(directRide.getEndTime())
+                .status(directRide.getStatus())
+                .estimatedFare(directRide.getEstimatedFare())
+                .vehicleType(driverVehicleType)
+                .vehicleNumber(driverVehicleNumber)
+                .passengerCount(directRide.getPassengerCount())
+                .passengerName(passengerName)
+                .driverName(driverName)
+                .driverUpiId(driverUpiId)
+                .driverRating(driverRating)
+                .convenienceFee(convenienceFee)
+                .build();
     }
 
     public Double estimateDirectRideFare(DirectRideRequestDTO request) {
@@ -307,6 +432,7 @@ public class DirectRideService {
         }
 
         String driverName = null;
+        String driverUpiId = null;
         Double driverRating = null;
         String driverVehicleType = directRide.getVehicleType();
         String driverVehicleNumber = directRide.getVehicleNumber();
@@ -315,6 +441,7 @@ public class DirectRideService {
             Optional<DriverProfile> driverProfile = driverProfileRepository.findByUser(directRide.getDriver());
             if (driverProfile.isPresent()) {
                 driverName = driverProfile.get().getFullName();
+                driverUpiId = driverProfile.get().getUpiId();
                 driverRating = driverProfile.get().getAverageRating();
                 if (driverVehicleType == null && driverProfile.get().getVehicleType() != null) {
                     driverVehicleType = driverProfile.get().getVehicleType().name();
@@ -344,6 +471,7 @@ public class DirectRideService {
                 .passengerCount(directRide.getPassengerCount())
                 .passengerName(passengerName)
                 .driverName(driverName)
+                .driverUpiId(driverUpiId)
                 .driverRating(driverRating)
                 // Only known once settled, so the rider's receipt can show the
                 // fee while a pre-ride quote simply omits it.

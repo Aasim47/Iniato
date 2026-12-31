@@ -1,11 +1,15 @@
 package com.backend.iniato.dto;
 
 import com.backend.iniato.enums.DriverStatus;
+import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.NoArgsConstructor;
 
 @Data
 @Builder
+@NoArgsConstructor
+@AllArgsConstructor
 public class DriverProfileResponse {
     private Long userId;
     private String email;
@@ -13,6 +17,8 @@ public class DriverProfileResponse {
     private String phoneNumber;
     private String vehicleRegistration;
     private String licenseNumber;
+    /** Driver's personal UPI ID for scannable post-ride QR payments. */
+    private String upiId;
     /** BIKE, AUTO or CAB — see {@link com.backend.iniato.enums.VehicleType}. */
     private String vehicleType;
     /** Passenger capacity implied by {@link #vehicleType}. Read-only. */

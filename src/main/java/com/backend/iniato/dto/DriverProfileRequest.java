@@ -8,6 +8,8 @@ public class DriverProfileRequest {
     private String phoneNumber;
     private String vehicleRegistration;
     private String licenseNumber;
-    /** AUTO_RICKSHAW, BIKE, CAR, MINI_TRUCK */
+    /** AUTO, BIKE, CAB */
     private String vehicleType;
+    /** Optional UPI ID (e.g. ramesh@okaxis) for post-ride QR payments. */
+    private String upiId;
 }
