@@ -252,6 +252,45 @@ public class DirectRideService {
         return toResponse(ride);
     }
 
+    /** Driver signals arrival at the direct ride pickup point. */
+    @Transactional(readOnly = true)
+    public DirectRideResponseDTO markDriverArrived(Long rideId, User driver) {
+        if (driver == null) throw new SecurityException("Authentication required");
+        DirectRide directRide = directRideRepository.findByIdAndDriver(rideId, driver)
+                .orElseThrow(() -> new RuntimeException("Direct ride not found or unauthorized"));
+        if (directRide.getStatus() != RideStatus.ACCEPTED) {
+            throw new IllegalStateException("Can only mark arrived for an accepted ride");
+        }
+        DirectRideResponseDTO response = toResponse(directRide);
+        notificationService.broadcastDirectRideArrived(response);
+        return response;
+    }
+
+    /** Passenger rates the driver after a completed direct ride. */
+    @Transactional
+    public void rateDriver(Long rideId, User passenger, int rating) {
+        if (passenger == null) throw new SecurityException("Authentication required");
+        if (rating < 1 || rating > 5) {
+            throw new IllegalArgumentException("Rating must be between 1 and 5");
+        }
+        DirectRide ride = directRideRepository.findByIdAndPassenger(rideId, passenger)
+                .orElseThrow(() -> new RuntimeException("Direct ride not found or unauthorized"));
+        if (ride.getStatus() != RideStatus.COMPLETED) {
+            throw new IllegalStateException("Can only rate a completed ride");
+        }
+        if (ride.getDriver() == null) {
+            throw new IllegalStateException("No driver on this ride");
+        }
+        DriverProfile profile = driverProfileRepository.findByUser(ride.getDriver())
+                .orElseThrow(() -> new RuntimeException("Driver profile not found"));
+        int currentCount = profile.getRatingCount() != null ? profile.getRatingCount() : 0;
+        double currentAvg = profile.getAverageRating() != null ? profile.getAverageRating() : 0.0;
+        int newCount = currentCount + 1;
+        profile.setRatingCount(newCount);
+        profile.setAverageRating(((currentAvg * currentCount) + rating) / newCount);
+        driverProfileRepository.save(profile);
+    }
+
     public List<DirectRideResponseDTO> getDriverRides(User driver) {
         return toResponseList(directRideRepository.findByDriver(driver));
     }

@@ -62,6 +62,13 @@ public class DriverDirectController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping("/{rideId}/arrived")
+    public ResponseEntity<DirectRideResponseDTO> markDriverArrived(
+            @PathVariable Long rideId,
+            @AuthenticationPrincipal User driver) {
+        return ResponseEntity.ok(directRideService.markDriverArrived(rideId, driver));
+    }
+
     @PostMapping("/{rideId}/complete")
     public ResponseEntity<DirectRideResponseDTO> completeDirectRide(
             @PathVariable Long rideId,

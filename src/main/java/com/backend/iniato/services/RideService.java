@@ -557,6 +557,23 @@ public class RideService {
     }
 
     /**
+     * Driver signals they have arrived at the pickup point (pooled ride).
+     */
+    @Transactional(readOnly = true)
+    public void markDriverArrived(Long rideId) {
+        User driver = getCurrentUser();
+        Ride ride = rideRepository.findById(rideId)
+                .orElseThrow(() -> new RuntimeException("Ride not found"));
+        if (ride.getDriver() == null || !ride.getDriver().getId().equals(driver.getId())) {
+            throw new SecurityException("You are not authorized for this ride");
+        }
+        if (ride.getStatus() == RideStatus.COMPLETED || ride.getStatus() == RideStatus.CANCELLED) {
+            throw new IllegalStateException("Ride is already " + ride.getStatus());
+        }
+        notificationService.broadcastDriverArrived(rideId);
+    }
+
+    /**
      * Driver completes the ride.
      * Marks all CONFIRMED passengers as COMPLETED.
      */
@@ -933,6 +950,8 @@ public class RideService {
                 .driverPhone(ride.getDriver() != null ? ride.getDriver().getPhoneNumber() : null)
                 .driverName(driverProfile != null ? driverProfile.getFullName() : null)
                 .driverUpiId(driverProfile != null ? driverProfile.getUpiId() : null)
+                .vehicleNumber(driverProfile != null ? driverProfile.getVehicleRegistration() : null)
+                .driverRating(driverProfile != null ? driverProfile.getAverageRating() : null)
                 .pickupLocation(pickup)
                 .destination(dest)
                 .passengerPickup(passengerPickup)

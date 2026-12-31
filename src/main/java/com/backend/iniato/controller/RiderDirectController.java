@@ -75,6 +75,15 @@ public class RiderDirectController {
         return ResponseEntity.ok(directRideService.getPassengerRideById(rideId, passenger));
     }
 
+    @PostMapping("/{rideId}/rate")
+    public ResponseEntity<Void> rateDirectRide(
+            @PathVariable Long rideId,
+            @jakarta.validation.Valid @RequestBody com.backend.iniato.dto.RideRatingRequest request,
+            @AuthenticationPrincipal User passenger) {
+        directRideService.rateDriver(rideId, passenger, request.getRating());
+        return ResponseEntity.ok().build();
+    }
+
     @GetMapping("/nearby")
     public ResponseEntity<List<DirectRideResponseDTO>> getNearbyRides(
             @RequestParam double lat,

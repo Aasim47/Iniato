@@ -30,6 +30,18 @@ public class NotificationService {
         event.rideId = String.valueOf(rideId);
         messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);
     }
+    /** Notify passengers on a pooled ride that the driver has arrived at pickup. */
+    public void broadcastDriverArrived(Long rideId) {
+        java.util.Map<String, Object> event = java.util.Map.of(
+                "type", "DRIVER_ARRIVED",
+                "rideId", String.valueOf(rideId)
+        );
+        messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);
+    }
+    /** Notify rider on a direct ride that the driver has arrived at pickup. */
+    public void broadcastDirectRideArrived(DirectRideResponseDTO directRide) {
+        messagingTemplate.convertAndSend("/topic/direct-rides/" + directRide.getId() + "/arrived", directRide);
+    }
     /** Notify all passengers on a ride that a specific passenger was dropped off. */
     public void notifyPassengerDropped(Long rideId, DropPassengerEvent event) {
         messagingTemplate.convertAndSend("/topic/ride/" + rideId, event);

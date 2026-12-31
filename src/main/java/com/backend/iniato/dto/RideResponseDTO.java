@@ -18,6 +18,8 @@ public class RideResponseDTO {
     private String driverPhone;
     private String driverName;
     private String driverUpiId;
+    private String vehicleNumber;
+    private Double driverRating;
     private String pickupLocation;
     private String destination;
     /** Rider's own boarding point name — may differ from the route origin when the rider boards mid-route. */

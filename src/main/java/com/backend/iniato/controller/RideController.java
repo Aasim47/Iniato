@@ -132,6 +132,17 @@ public class RideController {
     }
 
     /**
+     * Driver signals arrival at pickup point.
+     * POST /api/rides/{rideId}/arrived
+     */
+    @PostMapping("/{rideId}/arrived")
+    @PreAuthorize("hasAuthority('DRIVER')")
+    public ResponseEntity<Void> markDriverArrived(@PathVariable Long rideId) {
+        rideService.markDriverArrived(rideId);
+        return ResponseEntity.ok().build();
+    }
+
+    /**
      * Driver completes the ride.
      * POST /api/rides/{rideId}/complete
      */
